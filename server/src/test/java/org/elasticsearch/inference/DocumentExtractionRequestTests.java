@@ -54,6 +54,35 @@ public class DocumentExtractionRequestTests extends AbstractBWCSerializationTest
         }
     }
 
+    public void testParser_WithUnspecifiedType_IsFile() throws IOException {
+        var url = "https://example.com/report.docx";
+        var requestJson = Strings.format("""
+            {
+                "input": [
+                    {"content": {"value": "%s"}},
+                    {"content": {"format": "url", "value": "%s"}},
+                    {"content": {"format": "base64", "value": "aGVsbG8="}},
+                    {"content": {"type": "file", "value": "aGVsbG8="}}
+                ]
+            }
+            """, TEST_DATA_URI, url);
+        try (var parser = createParser(JsonXContent.jsonXContent, requestJson)) {
+            var request = DocumentExtractionRequest.PARSER.apply(parser, null);
+            assertThat(
+                request.inputs(),
+                is(
+                    List.of(
+                        new InferenceString(DataType.FILE, DataFormat.BASE64, TEST_DATA_URI),
+                        new InferenceString(DataType.FILE, DataFormat.URL, url),
+                        // plain base64: no media type is asked of the caller
+                        new InferenceString(DataType.FILE, DataFormat.BASE64, "data:application/octet-stream;base64,aGVsbG8="),
+                        new InferenceString(DataType.FILE, DataFormat.BASE64, "data:application/octet-stream;base64,aGVsbG8=")
+                    )
+                )
+            );
+        }
+    }
+
     public void testParser_WithHtmlAndUnspecifiedFormat_UsesUrlFormat() throws IOException {
         var url = "https://example.com/page.html";
         var requestJson = Strings.format("""
@@ -109,7 +138,7 @@ public class DocumentExtractionRequestTests extends AbstractBWCSerializationTest
 
     private static String unsupportedDataTypeMessage(DataType dataType, int index) {
         return Strings.format(
-            "Field [input] contains unsupported [type] value [%s] at index [%d]. Supported values are [image, pdf, html]",
+            "Field [input] contains unsupported [type] value [%s] at index [%d]. Supported values are [image, pdf, html, file]",
             dataType,
             index
         );

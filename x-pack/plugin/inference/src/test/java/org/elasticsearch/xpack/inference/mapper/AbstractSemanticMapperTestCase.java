@@ -8,14 +8,17 @@
 package org.elasticsearch.xpack.inference.mapper;
 
 import org.apache.lucene.index.LeafReaderContext;
+import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.MatchNoDocsQuery;
 import org.apache.lucene.search.Query;
 import org.apache.lucene.search.join.QueryBitSetProducer;
 import org.apache.lucene.util.BytesRef;
+import org.elasticsearch.ExceptionsHelper;
 import org.elasticsearch.cluster.ClusterChangedEvent;
 import org.elasticsearch.cluster.metadata.IndexMetadata;
 import org.elasticsearch.cluster.node.DiscoveryNode;
 import org.elasticsearch.columnar.ColumNARDocValuesFormat;
+import org.elasticsearch.common.Strings;
 import org.elasticsearch.common.bytes.BytesArray;
 import org.elasticsearch.common.bytes.BytesReference;
 import org.elasticsearch.common.settings.Settings;
@@ -32,6 +35,7 @@ import org.elasticsearch.index.fieldvisitor.LeafStoredFieldLoader;
 import org.elasticsearch.index.fieldvisitor.StoredFieldLoader;
 import org.elasticsearch.index.mapper.BlockLoader;
 import org.elasticsearch.index.mapper.ColumnarBinaryDocValuesField;
+import org.elasticsearch.index.mapper.DocumentParsingException;
 import org.elasticsearch.index.mapper.DummyBlockLoaderContext;
 import org.elasticsearch.index.mapper.FieldMapper;
 import org.elasticsearch.index.mapper.IgnoredSourceFieldMapper;
@@ -72,6 +76,7 @@ import org.elasticsearch.test.client.NoOpClient;
 import org.elasticsearch.test.index.IndexVersionUtils;
 import org.elasticsearch.threadpool.TestThreadPool;
 import org.elasticsearch.xcontent.XContentBuilder;
+import org.elasticsearch.xcontent.XContentParser;
 import org.elasticsearch.xcontent.XContentType;
 import org.elasticsearch.xcontent.json.JsonXContent;
 import org.elasticsearch.xpack.core.XPackClientPlugin;
@@ -492,6 +497,114 @@ abstract class AbstractSemanticMapperTestCase<T extends SemanticFieldMapper, U e
         for (int i = 0; i < 20; i++) {
             validate.accept(getRandomCompatibleIndexVersion());
         }
+    }
+
+    /**
+     * Chunks supplied with {@link ChunkLocators}: the searchable keys are indexed on the chunk's nested document, and the whole
+     * locators object comes back from the {@code _inference_fields} value fetcher (used for {@code fields}, get and recovery).
+     * A chunk without locators comes back without them.
+     */
+    public void testChunkLocatorsIndexedAndFetched() throws Exception {
+        assumeFalse("locators are not supported by the legacy format", useLegacyFormat());
+        final String fieldName = "field";
+        final String inferenceId = "locators_inference_id";
+        TaskType taskType = supportedTaskTypes().contains(TaskType.EMBEDDING) ? TaskType.EMBEDDING : TaskType.TEXT_EMBEDDING;
+        EndpointClusterState modelSettings = new EndpointClusterState(
+            "test_service",
+            taskType,
+            4,
+            SimilarityMeasure.COSINE,
+            DenseVectorFieldMapper.ElementType.FLOAT
+        );
+        givenModelSettings(inferenceId, modelSettings);
+        MapperService mapperService = createSemanticMapperServiceWithSourceMode(
+            semanticMapping(fieldName, inferenceId, modelSettings),
+            IndexVersion.current(),
+            SourceFieldMapper.Mode.STORED
+        );
+        String locators = """
+            {"paginated":[{"page":3,"bbox":[0.1,0.2,0.3,0.4]},{"page":4}],"spatial":[{"bbox":[0.5,0.5,0.6,0.6],"label":"figure"}],\
+            "temporal":[{"start_ms":1000,"end_ms":2000}],"embedded":[{"id_path":"/1/2","name":"inner.pdf"}]}""";
+        ParsedDocument doc = mapperService.documentMapper().parse(locatorsSource(fieldName, inferenceId, locators));
+        assertEquals(3, doc.docs().size());
+
+        SearchExecutionContext searchContext = createSearchExecutionContext(mapperService);
+        String locatorsPath = SemanticTextField.getLocatorsFieldName(fieldName);
+        withLuceneIndex(mapperService, iw -> iw.addDocuments(doc.docs()), reader -> {
+            IndexSearcher searcher = newSearcher(reader);
+            assertEquals(1, searcher.count(searchContext.getFieldType(locatorsPath + ".paginated.page").termQuery(4, searchContext)));
+            assertEquals(0, searcher.count(searchContext.getFieldType(locatorsPath + ".paginated.page").termQuery(5, searchContext)));
+            assertEquals(
+                1,
+                searcher.count(searchContext.getFieldType(locatorsPath + ".embedded.id_path").termQuery("/1/2", searchContext))
+            );
+            assertEquals(
+                1,
+                searcher.count(
+                    searchContext.getFieldType(locatorsPath + ".temporal.start_ms")
+                        .rangeQuery(500, 1500, true, true, null, null, null, searchContext)
+                )
+            );
+
+            var inferenceFieldsType = (InferenceMetadataFieldsMapper.InferenceMetadataFieldType) mapperService.mappingLookup()
+                .getFieldType(InferenceMetadataFieldsMapper.NAME);
+            ValueFetcher fetcher = inferenceFieldsType.valueFetcher(mapperService.mappingLookup(), QueryBitSetProducer::new, searcher);
+            fetcher.setNextReader(reader.leaves().get(0));
+            List<Object> values = fetcher.fetchValues(Source.empty(XContentType.JSON), 2, new ArrayList<>());
+            assertEquals(1, values.size());
+            SemanticTextField field = (SemanticTextField) ((Map<?, ?>) values.get(0)).get(fieldName);
+            List<SemanticTextField.Chunk> chunks = field.inference().chunks().get(fieldName);
+            assertEquals(2, chunks.size());
+            ChunkLocators expected;
+            try (XContentParser parser = createParser(JsonXContent.jsonXContent, locators)) {
+                expected = ChunkLocators.parse(parser);
+            }
+            assertEquals(expected, chunks.get(0).locators());
+            assertNull(chunks.get(1).locators());
+
+            String json = Strings.toString(field);
+            assertThat(json, containsString("\"locators\":{\"paginated\":[{\"page\":3,\"bbox\":[0.1,0.2,0.3,0.4]},{\"page\":4}]"));
+        });
+    }
+
+    public void testChunkLocatorsRejectUnknownKeys() throws Exception {
+        assumeFalse("locators are not supported by the legacy format", useLegacyFormat());
+        final String fieldName = "field";
+        final String inferenceId = "locators_inference_id";
+        TaskType taskType = supportedTaskTypes().contains(TaskType.EMBEDDING) ? TaskType.EMBEDDING : TaskType.TEXT_EMBEDDING;
+        EndpointClusterState modelSettings = new EndpointClusterState(
+            "test_service",
+            taskType,
+            4,
+            SimilarityMeasure.COSINE,
+            DenseVectorFieldMapper.ElementType.FLOAT
+        );
+        givenModelSettings(inferenceId, modelSettings);
+        MapperService mapperService = createSemanticMapperServiceWithSourceMode(
+            semanticMapping(fieldName, inferenceId, modelSettings),
+            IndexVersion.current(),
+            SourceFieldMapper.Mode.STORED
+        );
+        for (String[] invalid : List.of(
+            new String[] { "{\"paginated\":[{\"page\":1,\"slide\":2}]}", "[paginated] unknown field [slide]" },
+            new String[] { "{\"slides\":[{\"slide\":2}]}", "[locators] unknown field [slides]" },
+            new String[] { "{\"text\":[{\"start_offset\":0,\"end_offset\":5}]}", "[locators.text] is not supported" },
+            new String[] { "{\"paginated\":[{\"bbox\":[0,0,1,1]}]}", "Required [page]" }
+        )) {
+            Exception e = expectThrows(
+                DocumentParsingException.class,
+                () -> mapperService.documentMapper().parse(locatorsSource(fieldName, inferenceId, invalid[0]))
+            );
+            assertThat(invalid[0], ExceptionsHelper.stackTrace(e), containsString(invalid[1]));
+        }
+    }
+
+    private static SourceToParse locatorsSource(String fieldName, String inferenceId, String locators) {
+        String json = Strings.format("""
+            {"%s":"page one text page two text","_inference_fields":{"%s":{"inference":{"inference_id":"%s","chunks":{"%s":[\
+            {"start_offset":0,"end_offset":13,"locators":%s,"embeddings":[1,2,3,4]},\
+            {"start_offset":14,"end_offset":27,"embeddings":[4,3,2,1]}]}}}}}""", fieldName, fieldName, inferenceId, fieldName, locators);
+        return new SourceToParse("1", new BytesArray(json), XContentType.JSON);
     }
 
     protected XContentBuilder semanticMapping(String fieldName, @Nullable String inferenceId) throws IOException {

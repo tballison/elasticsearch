@@ -7,6 +7,7 @@
 
 package org.elasticsearch.xpack.inference.mapper;
 
+import org.apache.lucene.document.StoredField;
 import org.apache.lucene.index.FieldInfos;
 import org.apache.lucene.index.LeafReader;
 import org.apache.lucene.search.Query;
@@ -46,6 +47,7 @@ import org.elasticsearch.index.mapper.DocumentParsingException;
 import org.elasticsearch.index.mapper.FieldMapper;
 import org.elasticsearch.index.mapper.IndexType;
 import org.elasticsearch.index.mapper.InferenceFieldMapper;
+import org.elasticsearch.index.mapper.KeywordFieldMapper;
 import org.elasticsearch.index.mapper.MappedFieldType;
 import org.elasticsearch.index.mapper.Mapper;
 import org.elasticsearch.index.mapper.MapperBuilderContext;
@@ -56,6 +58,7 @@ import org.elasticsearch.index.mapper.MappingLookup;
 import org.elasticsearch.index.mapper.MappingParserContext;
 import org.elasticsearch.index.mapper.MultiValuedBinaryDocValuesField;
 import org.elasticsearch.index.mapper.NestedObjectMapper;
+import org.elasticsearch.index.mapper.NumberFieldMapper;
 import org.elasticsearch.index.mapper.ObjectMapper;
 import org.elasticsearch.index.mapper.SimpleMappedFieldType;
 import org.elasticsearch.index.mapper.SourceLoader;
@@ -75,6 +78,7 @@ import org.elasticsearch.inference.TaskType;
 import org.elasticsearch.inference.VectorType;
 import org.elasticsearch.logging.LogManager;
 import org.elasticsearch.logging.Logger;
+import org.elasticsearch.script.ScriptCompiler;
 import org.elasticsearch.search.fetch.subphase.FieldAndFormat;
 import org.elasticsearch.search.vectors.KnnVectorQueryBuilder;
 import org.elasticsearch.xcontent.XContentBuilder;
@@ -105,6 +109,7 @@ import java.util.function.Supplier;
 import static org.elasticsearch.inference.TaskType.EMBEDDING;
 import static org.elasticsearch.search.SearchService.DEFAULT_SIZE;
 import static org.elasticsearch.xpack.inference.mapper.SemanticTextField.CHUNKED_EMBEDDINGS_FIELD;
+import static org.elasticsearch.xpack.inference.mapper.SemanticTextField.CHUNKED_LOCATORS_FIELD;
 import static org.elasticsearch.xpack.inference.mapper.SemanticTextField.CHUNKED_OFFSET_FIELD;
 import static org.elasticsearch.xpack.inference.mapper.SemanticTextField.CHUNKING_SETTINGS_FIELD;
 import static org.elasticsearch.xpack.inference.mapper.SemanticTextField.CHUNKS_FIELD;
@@ -401,7 +406,40 @@ public class SemanticFieldMapper extends FieldMapper implements InferenceFieldMa
                 chunksField.add(createEmbeddingsField(resolvedModelSettings));
             }
             chunksField.add(new OffsetSourceFieldMapper.Builder(CHUNKED_OFFSET_FIELD));
+            chunksField.add(createLocatorsField());
             return chunksField;
+        }
+
+        /**
+         * Searchable sub-fields for {@link ChunkLocators}, so a nested query can filter chunks by page, time range or embedded
+         * document. Each locator type is flattened into one object per chunk, so the pairing between entries (e.g. which bbox
+         * belongs to which page) is not searchable; the full object is kept in a stored field to rebuild it at fetch time.
+         * PoC: not gated on index version, so existing indices gain these (empty) sub-fields when their mapping is next built.
+         */
+        protected ObjectMapper.Builder createLocatorsField() {
+            return objectBuilder(CHUNKED_LOCATORS_FIELD).add(
+                objectBuilder(ChunkLocators.PAGINATED_FIELD).add(
+                    numberBuilder(ChunkLocators.PAGE_FIELD, NumberFieldMapper.NumberType.INTEGER)
+                )
+            )
+                .add(
+                    objectBuilder(ChunkLocators.TEMPORAL_FIELD).add(
+                        numberBuilder(ChunkLocators.START_MS_FIELD, NumberFieldMapper.NumberType.LONG)
+                    ).add(numberBuilder(ChunkLocators.END_MS_FIELD, NumberFieldMapper.NumberType.LONG))
+                )
+                .add(
+                    objectBuilder(ChunkLocators.EMBEDDED_FIELD).add(
+                        new KeywordFieldMapper.Builder(ChunkLocators.ID_PATH_FIELD, indexSettings)
+                    ).add(new KeywordFieldMapper.Builder(ChunkLocators.NAME_FIELD, indexSettings))
+                );
+        }
+
+        private static ObjectMapper.Builder objectBuilder(String name) {
+            return new ObjectMapper.Builder(name, Explicit.of(ObjectMapper.Subobjects.ENABLED)).dynamic(ObjectMapper.Dynamic.FALSE);
+        }
+
+        private NumberFieldMapper.Builder numberBuilder(String name, NumberFieldMapper.NumberType type) {
+            return new NumberFieldMapper.Builder(name, type, ScriptCompiler.NONE, indexSettings);
         }
 
         protected Mapper.Builder createEmbeddingsField(EndpointClusterState modelSettings) {
@@ -942,6 +980,7 @@ public class SemanticFieldMapper extends FieldMapper implements InferenceFieldMa
                 }
 
                 parseChunkValueReference(nestedContext, mapper.fieldType(), entry.getKey(), chunk);
+                parseChunkLocators(nestedContext, mapper.fieldType(), chunk, xContentLocation);
             }
         }
     }
@@ -975,6 +1014,74 @@ public class SemanticFieldMapper extends FieldMapper implements InferenceFieldMa
                 subParser.nextToken();
                 var offsetsParseResult = offsetsField.parse(subContext);
                 assert offsetsParseResult instanceof FieldMapper.ParseResult.Indexed;
+            }
+        }
+    }
+
+    /**
+     * Indexes the searchable keys of the chunk's {@link ChunkLocators} into the chunk's nested document, and keeps the whole
+     * object in a stored field so that it can be returned exactly as supplied.
+     */
+    private static void parseChunkLocators(
+        DocumentParserContext context,
+        SemanticFieldType fieldType,
+        SemanticTextField.Chunk chunk,
+        XContentLocation xContentLocation
+    ) throws IOException {
+        ChunkLocators locators = chunk.locators();
+        if (locators == null) {
+            return;
+        }
+        ObjectMapper locatorsField = fieldType.getLocatorsField();
+        if (locatorsField == null) {
+            throw new DocumentParsingException(
+                xContentLocation,
+                "[" + CHUNKED_LOCATORS_FIELD + "] is not supported for field [" + fieldType.name() + "]"
+            );
+        }
+        if (locators.paginated() != null) {
+            for (var paginated : locators.paginated()) {
+                parseLocatorValue(context, locatorsField, ChunkLocators.PAGINATED_FIELD, ChunkLocators.PAGE_FIELD, paginated.page());
+            }
+        }
+        if (locators.temporal() != null) {
+            for (var temporal : locators.temporal()) {
+                parseLocatorValue(context, locatorsField, ChunkLocators.TEMPORAL_FIELD, ChunkLocators.START_MS_FIELD, temporal.startMs());
+                parseLocatorValue(context, locatorsField, ChunkLocators.TEMPORAL_FIELD, ChunkLocators.END_MS_FIELD, temporal.endMs());
+            }
+        }
+        if (locators.embedded() != null) {
+            for (var embedded : locators.embedded()) {
+                parseLocatorValue(context, locatorsField, ChunkLocators.EMBEDDED_FIELD, ChunkLocators.ID_PATH_FIELD, embedded.idPath());
+                if (embedded.name() != null) {
+                    parseLocatorValue(context, locatorsField, ChunkLocators.EMBEDDED_FIELD, ChunkLocators.NAME_FIELD, embedded.name());
+                }
+            }
+        }
+        context.doc().add(new StoredField(SemanticTextField.getLocatorsStoredFieldName(fieldType.name()), locators.toBytes().toBytesRef()));
+    }
+
+    private static void parseLocatorValue(
+        DocumentParserContext context,
+        ObjectMapper locatorsField,
+        String locatorType,
+        String key,
+        Object value
+    ) throws IOException {
+        FieldMapper fieldMapper = (FieldMapper) ((ObjectMapper) locatorsField.getMapper(locatorType)).getMapper(key);
+        try (XContentBuilder builder = XContentFactory.jsonBuilder()) {
+            builder.startObject().field(key, value).endObject();
+            try (
+                XContentParser subParser = XContentHelper.createParserNotCompressed(
+                    XContentParserConfiguration.EMPTY,
+                    BytesReference.bytes(builder),
+                    XContentType.JSON
+                )
+            ) {
+                subParser.nextToken(); // START_OBJECT
+                subParser.nextToken(); // FIELD_NAME
+                subParser.nextToken(); // value
+                fieldMapper.parse(context.switchParser(subParser));
             }
         }
     }
@@ -1110,6 +1217,12 @@ public class SemanticFieldMapper extends FieldMapper implements InferenceFieldMa
 
         public FieldMapper getOffsetsField() {
             return (FieldMapper) getChunksField().getMapper(CHUNKED_OFFSET_FIELD);
+        }
+
+        /** The {@link ChunkLocators} sub-fields of the chunks, or {@code null} for the legacy {@code semantic_text} format. */
+        @Nullable
+        public ObjectMapper getLocatorsField() {
+            return (ObjectMapper) getChunksField().getMapper(CHUNKED_LOCATORS_FIELD);
         }
 
         @Override

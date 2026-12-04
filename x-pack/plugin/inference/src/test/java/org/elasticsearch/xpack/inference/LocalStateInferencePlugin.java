@@ -16,6 +16,7 @@ import org.elasticsearch.inference.InferenceServiceExtension;
 import org.elasticsearch.license.XPackLicenseState;
 import org.elasticsearch.plugins.CircuitBreakerPlugin;
 import org.elasticsearch.plugins.SearchPlugin;
+import org.elasticsearch.search.fetch.FetchSubPhase;
 import org.elasticsearch.search.fetch.subphase.highlight.Highlighter;
 import org.elasticsearch.xpack.core.LocalStateCompositeXPackPlugin;
 import org.elasticsearch.xpack.core.ssl.SSLService;
@@ -85,6 +86,11 @@ public class LocalStateInferencePlugin extends LocalStateCompositeXPackPlugin im
     @Override
     public Map<String, Mapper.TypeParser> getMappers() {
         return inferencePlugin.getMappers();
+    }
+
+    @Override
+    public List<FetchSubPhase> getFetchSubPhases(FetchPhaseConstructionContext context) {
+        return inferencePlugin.getFetchSubPhases(context);
     }
 
     @Override

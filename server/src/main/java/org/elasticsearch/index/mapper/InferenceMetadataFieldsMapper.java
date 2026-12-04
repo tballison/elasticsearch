@@ -23,6 +23,7 @@ import org.elasticsearch.index.query.SearchExecutionContext;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 
 /**
@@ -133,6 +134,25 @@ public abstract class InferenceMetadataFieldsMapper extends MetadataFieldMapper 
         }
 
         return USE_LEGACY_SEMANTIC_TEXT_FORMAT.get(settings) == false;
+    }
+
+    /**
+     * PoC: the {@code _meta} key and field name with which the file API marks an index whose field's chunks it alone supplies.
+     * The real form is a parameter on the inference field.
+     */
+    public static final String FILE_API_META_KEY = "doc_ai";
+    public static final String FILE_API_CONTENT_FIELD = "content";
+
+    /**
+     * The inference fields of this index whose chunks are only ever supplied with the document, never computed by Elasticsearch.
+     * Empty unless the file API set the index up.
+     */
+    public static Set<String> suppliedOnlyFields(MappingLookup mappingLookup) {
+        if (mappingLookup == null || mappingLookup.inferenceFields().containsKey(FILE_API_CONTENT_FIELD) == false) {
+            return Set.of();
+        }
+        Map<String, Object> meta = mappingLookup.getMapping().getMeta();
+        return meta != null && meta.get(FILE_API_META_KEY) instanceof Map<?, ?> ? Set.of(FILE_API_CONTENT_FIELD) : Set.of();
     }
 
     /**

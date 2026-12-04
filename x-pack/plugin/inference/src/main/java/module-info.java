@@ -54,6 +54,8 @@ module org.elasticsearch.inference {
     exports org.elasticsearch.xpack.inference.common.oauth2;
     exports org.elasticsearch.xpack.inference.common;
     exports org.elasticsearch.xpack.inference.features;
+    exports org.elasticsearch.xpack.inference.file;
+    exports org.elasticsearch.xpack.inference.file.action;
 
     provides org.elasticsearch.features.FeatureSpecification with org.elasticsearch.xpack.inference.InferenceFeatures;
 }

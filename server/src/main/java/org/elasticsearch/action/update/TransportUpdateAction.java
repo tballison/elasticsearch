@@ -86,8 +86,10 @@ import org.elasticsearch.transport.TransportResponseHandler;
 import org.elasticsearch.transport.TransportService;
 import org.elasticsearch.xcontent.XContentType;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Executor;
 
 import static org.elasticsearch.ExceptionsHelper.unwrapCause;
@@ -266,16 +268,25 @@ public class TransportUpdateAction extends HandledTransportAction<UpdateRequest,
         // Make sure to fork back to a `write` thread pool if necessary
         .<UpdateHelper.Result>andThen(executor, threadPool.getThreadContext(), (l, unused) -> ActionListener.completeWith(l, () -> {
             assert ThreadPool.assertCurrentThreadPool(Names.SYSTEM_WRITE, Names.WRITE);
+            Set<String> suppliedOnlyFields = InferenceMetadataFieldsMapper.suppliedOnlyFields(mappingLookup);
             return deleteInferenceResults(
                 request,
-                // Gets the doc using the engine
-                updateHelper.prepare(
+                keepSuppliedInferenceResults(
                     request,
-                    indexShard,
-                    threadPool::absoluteTimeInMillis,
-                    // Exclude inference fields to ensure embeddings are recomputed.
-                    FetchSourceContext.FETCH_ALL_SOURCE_EXCLUDE_INFERENCE_FIELDS,
-                    request.getSplitShardCountSummary()
+                    // Gets the doc using the engine
+                    updateHelper.prepare(
+                        request,
+                        indexShard,
+                        threadPool::absoluteTimeInMillis,
+                        // Exclude inference fields to ensure embeddings are recomputed. Fields whose chunks can only be supplied
+                        // cannot be recomputed, so when the index has any, the inference fields are read and filtered below.
+                        suppliedOnlyFields.isEmpty()
+                            ? FetchSourceContext.FETCH_ALL_SOURCE_EXCLUDE_INFERENCE_FIELDS
+                            : FetchSourceContext.FETCH_ALL_SOURCE,
+                        request.getSplitShardCountSummary()
+                    ),
+                    indexService.getMetadata(),
+                    suppliedOnlyFields
                 ),
                 indexService.getMetadata(),
                 mappingLookup
@@ -440,6 +451,68 @@ public class TransportUpdateAction extends HandledTransportAction<UpdateRequest,
             return;
         }
         listener.onFailure(cause instanceof Exception ? (Exception) cause : new NotSerializableExceptionWrapper(cause));
+    }
+
+    /**
+     * Keeps, in the updated document, the existing inference results of the fields whose chunks can only be supplied, and removes
+     * every other field's so that they are recomputed as usual.
+     * <p>
+     * A supplied-only field keeps its results when the update does not touch any of its source fields, or when the update brings
+     * new results for it. A scripted update may have changed anything, so nothing is kept.
+     * </p>
+     *
+     * @param suppliedOnlyFields the inference fields whose chunks are never computed; when empty, the result is returned as is
+     */
+    private static UpdateHelper.Result keepSuppliedInferenceResults(
+        UpdateRequest updateRequest,
+        UpdateHelper.Result result,
+        IndexMetadata indexMetadata,
+        Set<String> suppliedOnlyFields
+    ) {
+        if (suppliedOnlyFields.isEmpty() || result.getResponseResult() != DocWriteResponse.Result.UPDATED) {
+            return result;
+        }
+        Map<String, Object> updatedSource = result.updatedSourceAsMap();
+        if (updatedSource.get(InferenceMetadataFieldsMapper.NAME) instanceof Map<?, ?> existing) {
+            Map<String, Object> requestSource = updateRequest.script() == null && updateRequest.doc() != null
+                ? updateRequest.doc().sourceAsMap()
+                : null;
+            Map<String, Object> kept = new HashMap<>();
+            for (var entry : existing.entrySet()) {
+                String field = String.valueOf(entry.getKey());
+                InferenceFieldMetadata fieldMetadata = indexMetadata.getInferenceFields().get(field);
+                if (requestSource != null && fieldMetadata != null && suppliedOnlyFields.contains(field)) {
+                    boolean suppliedByRequest = XContentMapValues.extractValue(
+                        InferenceMetadataFieldsMapper.NAME + "." + field,
+                        requestSource
+                    ) != null;
+                    if (suppliedByRequest || touchesAny(fieldMetadata.getSourceFields(), requestSource) == false) {
+                        kept.put(field, entry.getValue());
+                    }
+                }
+            }
+            if (kept.isEmpty()) {
+                updatedSource.remove(InferenceMetadataFieldsMapper.NAME);
+            } else {
+                updatedSource.put(InferenceMetadataFieldsMapper.NAME, kept);
+            }
+        }
+
+        XContentType contentType = result.updateSourceContentType();
+        IndexRequest indexRequest = result.action();
+        indexRequest.source(updatedSource, contentType);
+        return new UpdateHelper.Result(indexRequest, result.getResponseResult(), updatedSource, contentType);
+    }
+
+    private static final Object EXPLICIT_NULL = new Object();
+
+    private static boolean touchesAny(String[] sourceFields, Map<String, Object> requestSource) {
+        for (String sourceField : sourceFields) {
+            if (XContentMapValues.extractValue(sourceField, requestSource, EXPLICIT_NULL) != null) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

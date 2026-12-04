@@ -9,6 +9,7 @@ package org.elasticsearch.xpack.inference.mapper;
 
 import com.carrotsearch.randomizedtesting.annotations.ParametersFactory;
 
+import org.elasticsearch.ExceptionsHelper;
 import org.elasticsearch.common.Strings;
 import org.elasticsearch.common.bytes.BytesReference;
 import org.elasticsearch.common.xcontent.XContentHelper;
@@ -232,6 +233,56 @@ public class SemanticTextFieldTests extends AbstractXContentTestCase<SemanticTex
             new SemanticTextField.ParserContext(useLegacyFormat, NAME, parser.contentType())
         );
         assertThat(parsed.inference().modelSettings().endpointMetadata(), equalTo(EndpointMetadataClusterState.EMPTY_INSTANCE));
+    }
+
+    /**
+     * A chunk's {@code locators} round-trips through toXContent/parse for the offset and input-index forms; the legacy format
+     * rejects it. Absent and empty locators both parse as {@code null}.
+     */
+    public void testChunkLocatorsRoundTrip() throws IOException {
+        ChunkLocators locators = new ChunkLocators(
+            List.of(new ChunkLocators.Paginated(2, List.of(0.1f, 0.2f, 0.3f, 0.4f)), new ChunkLocators.Paginated(3, null)),
+            List.of(new ChunkLocators.Spatial(null, "table")),
+            List.of(new ChunkLocators.Temporal(10L, 20L)),
+            List.of(new ChunkLocators.Embedded("/1", null))
+        );
+        String json = Strings.format("""
+            {"inference":{"inference_id":"id","chunks":{"%s":[\
+            {"start_offset":0,"end_offset":5,"locators":%s,"embeddings":[1.0,2.0]},\
+            {"start_offset":6,"end_offset":9,"locators":{},"embeddings":[1.0,2.0]},\
+            {"start_offset":10,"end_offset":12,"embeddings":[1.0,2.0]}]}}}""", NAME, Strings.toString(locators));
+        SemanticTextField.ParserContext context = new SemanticTextField.ParserContext(useLegacyFormat, NAME, XContentType.JSON);
+        if (useLegacyFormat) {
+            String legacyJson = Strings.format(
+                """
+                    {"text":["a"],"inference":{"inference_id":"id","chunks":[{"text":"a","locators":%s,"embeddings":[1.0,2.0]}]}}""",
+                Strings.toString(locators)
+            );
+            XContentParser parser = createParser(XContentType.JSON.xContent(), legacyJson);
+            Exception e = expectThrows(Exception.class, () -> SemanticTextField.parse(parser, context));
+            assertThat(ExceptionsHelper.stackTrace(e), containsString("[locators] is not supported in the legacy chunk format"));
+            return;
+        }
+        SemanticTextField parsed = SemanticTextField.parse(createParser(XContentType.JSON.xContent(), json), context);
+        List<SemanticTextField.Chunk> chunks = parsed.inference().chunks().get(NAME);
+        assertThat(chunks.get(0).locators(), equalTo(locators));
+        assertNull(chunks.get(1).locators());
+        assertNull(chunks.get(2).locators());
+
+        SemanticTextField reparsed = SemanticTextField.parse(createParser(XContentType.JSON.xContent(), Strings.toString(parsed)), context);
+        assertThat(reparsed.inference().chunks(), equalTo(parsed.inference().chunks()));
+        assertThat(
+            Strings.toString(
+                new SemanticTextField(
+                    false,
+                    NAME,
+                    null,
+                    new SemanticTextField.InferenceResult("id", null, null, Map.of(NAME, List.of(chunks.get(2)))),
+                    XContentType.JSON
+                )
+            ),
+            not(containsString("locators"))
+        );
     }
 
     public static EmbeddingResults<?> combineMultimodalEmbeddings(List<? extends EmbeddingResults.Embedding<?>> embeddings) {

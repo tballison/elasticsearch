@@ -298,7 +298,7 @@ public class InferenceStringTests extends AbstractBWCSerializationTestCase<Infer
             assertThat(exception.getMessage(), containsString("[InferenceString] failed to parse field [type]"));
             assertThat(
                 exception.getCause().getMessage(),
-                is(Strings.format("Unrecognized type [%s], must be one of [text, image, audio, video, pdf, html]", invalidType))
+                is(Strings.format("Unrecognized type [%s], must be one of [text, image, audio, video, pdf, html, file]", invalidType))
             );
         }
     }
@@ -678,9 +678,10 @@ public class InferenceStringTests extends AbstractBWCSerializationTestCase<Infer
         return testInstance.isAudio() || testInstance.isVideo() || testInstance.isPdf();
     }
 
+    /** A random embedding input type that supports base64; {@link DataType#FILE} is for document extraction only. */
     public static DataType randomDataTypeSupportingBase64() {
         var dataTypesSupportingBase64 = Arrays.stream(DataType.values())
-            .filter(type -> type.getSupportedFormats().contains(DataFormat.BASE64))
+            .filter(type -> type != DataType.FILE && type.getSupportedFormats().contains(DataFormat.BASE64))
             .collect(Collectors.toSet());
         return randomFrom(dataTypesSupportingBase64);
     }

@@ -1,0 +1,195 @@
+setup:
+  - requires:
+      cluster_features: "semantic_field.semantic_field_mapper"
+      reason: "semantic field needs to be available"
+
+  - do:
+      inference.put:
+        task_type: embedding
+        inference_id: embedding-inference-id
+        body: >
+          {
+            "service": "text_embedding_test_service",
+            "service_settings": {
+              "model": "my_model",
+              "dimensions": 4,
+              "similarity": "cosine",
+              "api_key": "abc64"
+            },
+            "task_settings": {
+            }
+          }
+
+  - do:
+      indices.create:
+        index: test-chunk-locators
+        body:
+          mappings:
+            properties:
+              my_field:
+                type: semantic
+                inference_id: embedding-inference-id
+
+  - do:
+      index:
+        index: test-chunk-locators
+        id: doc_1
+        body:
+          my_field: "page one text page two text"
+          _inference_fields.my_field:
+            inference:
+              inference_id: embedding-inference-id
+              model_settings:
+                task_type: embedding
+                dimensions: 4
+                similarity: cosine
+                element_type: float
+              chunks:
+                my_field:
+                  - start_offset: 0
+                    end_offset: 13
+                    locators:
+                      paginated:
+                        - page: 1
+                          bbox: [ 0.1, 0.2, 0.3, 0.4 ]
+                      embedded:
+                        - id_path: "/1"
+                          name: "inner.pdf"
+                    embeddings: [ 1, 2, 3, 4 ]
+                  - start_offset: 14
+                    end_offset: 27
+                    locators:
+                      paginated:
+                        - page: 2
+                      temporal:
+                        - start_ms: 1000
+                          end_ms: 2000
+                    embeddings: [ 4, 3, 2, 1 ]
+                  - start_offset: 0
+                    end_offset: 27
+                    embeddings: [ 1, 1, 1, 1 ]
+        refresh: true
+
+---
+"Chunks can be filtered by locator in a nested query":
+  - do:
+      search:
+        index: test-chunk-locators
+        body:
+          query:
+            nested:
+              path: my_field.inference.chunks
+              query:
+                term:
+                  my_field.inference.chunks.locators.paginated.page: 2
+              inner_hits:
+                _source: false
+
+  - match: { hits.total.value: 1 }
+  - length: { hits.hits.0.inner_hits.my_field\.inference\.chunks.hits.hits: 1 }
+  - match: { hits.hits.0.inner_hits.my_field\.inference\.chunks.hits.hits.0._nested.offset: 1 }
+
+  - do:
+      search:
+        index: test-chunk-locators
+        body:
+          query:
+            nested:
+              path: my_field.inference.chunks
+              query:
+                term:
+                  my_field.inference.chunks.locators.embedded.id_path: "/1"
+              inner_hits:
+                _source: false
+
+  - match: { hits.total.value: 1 }
+  - match: { hits.hits.0.inner_hits.my_field\.inference\.chunks.hits.hits.0._nested.offset: 0 }
+
+  - do:
+      search:
+        index: test-chunk-locators
+        body:
+          query:
+            nested:
+              path: my_field.inference.chunks
+              query:
+                term:
+                  my_field.inference.chunks.locators.paginated.page: 7
+
+  - match: { hits.total.value: 0 }
+
+---
+"Locators are returned with _inference_fields":
+  - do:
+      search:
+        index: test-chunk-locators
+        body:
+          fields: [ "_inference_fields" ]
+          _source: false
+
+  - match: { hits.total.value: 1 }
+  - match: { hits.hits.0.fields._inference_fields.0.my_field.inference.chunks.my_field.0.start_offset: 0 }
+  - match: { hits.hits.0.fields._inference_fields.0.my_field.inference.chunks.my_field.0.locators.paginated.0.page: 1 }
+  - match: { hits.hits.0.fields._inference_fields.0.my_field.inference.chunks.my_field.0.locators.paginated.0.bbox: [ 0.1, 0.2, 0.3, 0.4 ] }
+  - match: { hits.hits.0.fields._inference_fields.0.my_field.inference.chunks.my_field.0.locators.embedded.0.id_path: "/1" }
+  - match: { hits.hits.0.fields._inference_fields.0.my_field.inference.chunks.my_field.0.locators.embedded.0.name: "inner.pdf" }
+  - match: { hits.hits.0.fields._inference_fields.0.my_field.inference.chunks.my_field.1.locators.paginated.0.page: 2 }
+  - match: { hits.hits.0.fields._inference_fields.0.my_field.inference.chunks.my_field.1.locators.temporal.0.start_ms: 1000 }
+  - match: { hits.hits.0.fields._inference_fields.0.my_field.inference.chunks.my_field.1.locators.temporal.0.end_ms: 2000 }
+  - not_exists: hits.hits.0.fields._inference_fields.0.my_field.inference.chunks.my_field.2.locators
+
+  - do:
+      get:
+        index: test-chunk-locators
+        id: doc_1
+        _source_exclude_vectors: false
+
+  - match: { _source._inference_fields.my_field.inference.chunks.my_field.0.locators.paginated.0.page: 1 }
+  - match: { _source._inference_fields.my_field.inference.chunks.my_field.1.locators.temporal.0.start_ms: 1000 }
+  - not_exists: _source._inference_fields.my_field.inference.chunks.my_field.2.locators
+
+---
+"Unknown locator keys are rejected":
+  - do:
+      catch: bad_request
+      index:
+        index: test-chunk-locators
+        id: doc_2
+        body:
+          my_field: "some text"
+          _inference_fields.my_field:
+            inference:
+              inference_id: embedding-inference-id
+              chunks:
+                my_field:
+                  - start_offset: 0
+                    end_offset: 4
+                    locators:
+                      paginated:
+                        - page: 1
+                          sheet: "Sheet1"
+                    embeddings: [ 1, 2, 3, 4 ]
+
+  - match: { error.caused_by.caused_by.caused_by.caused_by.caused_by.reason: "/.*\\[paginated\\].unknown.field.\\[sheet\\]/" }
+
+  - do:
+      catch: bad_request
+      index:
+        index: test-chunk-locators
+        id: doc_3
+        body:
+          my_field: "some text"
+          _inference_fields.my_field:
+            inference:
+              inference_id: embedding-inference-id
+              chunks:
+                my_field:
+                  - start_offset: 0
+                    end_offset: 4
+                    locators:
+                      text:
+                        - start_offset: 0
+                          end_offset: 4
+                    embeddings: [ 1, 2, 3, 4 ]
+
+  - match: { error.caused_by.caused_by.caused_by.caused_by.caused_by.caused_by.reason: "/\\[locators.text\\].is.not.supported.*/" }

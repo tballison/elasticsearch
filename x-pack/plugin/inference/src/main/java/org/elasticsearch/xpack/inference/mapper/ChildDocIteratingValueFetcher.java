@@ -84,12 +84,23 @@ abstract class ChildDocIteratingValueFetcher implements ValueFetcher {
 
     @Override
     public List<Object> fetchValues(Source source, int doc, List<Object> ignoredValues) throws IOException {
-        if (fieldType.getModelSettings() == null || childScorer == null || (loadOffsets() && offsetsLoader == null) || doc == 0) {
+        if (fieldType.getModelSettings() == null || childScorer == null || (loadOffsets() && offsetsLoader == null) || bitSet == null) {
+            return List.of();
+        }
+
+        var it = childScorer.iterator();
+        if (bitSet.get(doc) == false) {
+            // doc is itself a nested doc (an inner hit): return that chunk alone, if it is one of this field's chunks
+            if (it.docID() < doc) {
+                it.advance(doc);
+            }
+            return it.docID() == doc ? doFetchValues(source, doc + 1, it) : List.of();
+        }
+        if (doc == 0) {
             return List.of();
         }
 
         int previousParent = bitSet.prevSetBit(doc - 1);
-        var it = childScorer.iterator();
         if (it.docID() < previousParent) {
             it.advance(previousParent);
         }

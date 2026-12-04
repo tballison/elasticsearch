@@ -108,10 +108,42 @@ public class DocumentExtractionResultsTests extends AbstractChunkedBWCSerializat
     }
 
     private static DocumentExtractionResults.Result createRandomResult() {
+        return createRandomResult(randomBoolean());
+    }
+
+    private static DocumentExtractionResults.Result createRandomResult(boolean withAttachments) {
+        Map<String, Object> metadata = randomBoolean() ? Map.of() : Map.of(randomAlphanumericOfLength(8), randomAlphanumericOfLength(8));
+        if (randomBoolean()) {
+            return new DocumentExtractionResults.Result(
+                randomAlphaOfLengthBetween(1, 100),
+                randomFrom("markdown", "text", "html"),
+                metadata
+            );
+        }
         return new DocumentExtractionResults.Result(
             randomAlphaOfLengthBetween(1, 100),
             randomFrom("markdown", "text", "html"),
-            randomBoolean() ? Map.of() : Map.of(randomAlphanumericOfLength(8), randomAlphanumericOfLength(8))
+            metadata,
+            randomBoolean() ? null : randomAlphanumericOfLength(8),
+            randomBoolean() ? null : randomIntBetween(1, 4096),
+            randomList(0, 3, DocumentExtractionResultsTests::createRandomChunk),
+            withAttachments ? randomList(0, 3, () -> createRandomResult(false)) : List.of(),
+            randomBoolean() ? null : randomAlphanumericOfLength(8),
+            randomBoolean() ? null : randomFrom("ok", "partial", "failed")
+        );
+    }
+
+    private static Map<String, Object> createRandomChunk() {
+        int start = randomIntBetween(0, 1000);
+        return Map.of(
+            "start_offset",
+            start,
+            "end_offset",
+            start + randomIntBetween(1, 1000),
+            "modality",
+            "text",
+            "locators",
+            Map.of("paginated", List.of(Map.of("page", randomIntBetween(1, 100))))
         );
     }
 
@@ -124,7 +156,82 @@ public class DocumentExtractionResultsTests extends AbstractChunkedBWCSerializat
 
     @Override
     protected DocumentExtractionResults mutateInstanceForVersion(DocumentExtractionResults instance, TransportVersion version) {
-        return instance;
+        if (version.supports(TransportVersion.fromName("inference_api_document_extraction_chunks"))) {
+            return instance;
+        }
+        // older versions know content, format and metadata only
+        return new DocumentExtractionResults(
+            instance.results().stream().map(r -> new DocumentExtractionResults.Result(r.content(), r.format(), r.metadata())).toList()
+        );
+    }
+
+    public void testToXContent_WithChunksAndAttachments() {
+        var failed = new DocumentExtractionResults.Result(
+            "",
+            "markdown",
+            Map.of("path", "/2"),
+            null,
+            null,
+            null,
+            null,
+            "encrypted document",
+            "failed"
+        );
+        var result = new DocumentExtractionResults(
+            List.of(
+                new DocumentExtractionResults.Result(
+                    "some content",
+                    "markdown",
+                    null,
+                    "a-model",
+                    3,
+                    List.of(Map.of("start_offset", 0, "end_offset", 4)),
+                    List.of(failed),
+                    null,
+                    "partial"
+                )
+            )
+        );
+
+        assertThat(
+            result.asMap(),
+            is(
+                Map.of(
+                    "document_extraction",
+                    List.of(
+                        Map.of(
+                            "content",
+                            "some content",
+                            "format",
+                            "markdown",
+                            "embedding_model",
+                            "a-model",
+                            "embedding_dimensions",
+                            3,
+                            "chunks",
+                            List.of(Map.of("start_offset", 0, "end_offset", 4)),
+                            "status",
+                            "partial",
+                            "attachments",
+                            List.of(
+                                Map.of(
+                                    "content",
+                                    "",
+                                    "format",
+                                    "markdown",
+                                    "metadata",
+                                    Map.of("path", "/2"),
+                                    "error",
+                                    "encrypted document",
+                                    "status",
+                                    "failed"
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        );
     }
 
     @Override

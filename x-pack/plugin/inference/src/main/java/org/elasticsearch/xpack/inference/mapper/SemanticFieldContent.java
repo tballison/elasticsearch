@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 import static org.elasticsearch.xpack.inference.mapper.OffsetSourceFieldMapper.OffsetSource;
 
@@ -105,6 +106,68 @@ public class SemanticFieldContent {
      * @throws IndexOutOfBoundsException if the start or end offset is invalid
      */
     String getChunkText(int startOffset, int endOffset) {
+        int[] located = locate(startOffset, endOffset);
+        return textValues.get(located[0]).substring(located[1], located[2]);
+    }
+
+    /**
+     * Checks chunks supplied by the caller in {@code _inference_fields} against the values in the same document, so that offsets
+     * that cannot be resolved are rejected when the document is indexed rather than when it is searched.
+     *
+     * @param inferenceFieldValue the field's entry under {@code _inference_fields}
+     * @param sourceValues returns the document's value for a source field name, or {@code null} if the document has none
+     * @param partialDocument {@code true} for a partial update: a source field missing from the document cannot be checked
+     * @return a description of the first invalid chunk, or {@code null} if there is none
+     */
+    public static String validateSuppliedChunks(
+        Object inferenceFieldValue,
+        Function<String, Object> sourceValues,
+        boolean partialDocument
+    ) {
+        if (inferenceFieldValue instanceof Map<?, ?> fieldMap
+            && fieldMap.get(SemanticTextField.INFERENCE_FIELD) instanceof Map<?, ?> inference
+            && inference.get(SemanticTextField.CHUNKS_FIELD) instanceof Map<?, ?> chunksBySourceField) {
+            for (var entry : chunksBySourceField.entrySet()) {
+                if (entry.getValue() instanceof List<?> chunks && chunks.isEmpty() == false) {
+                    String sourceField = String.valueOf(entry.getKey());
+                    Object value = sourceValues.apply(sourceField);
+                    if (value == null && partialDocument) {
+                        continue;
+                    }
+                    String error = new SemanticFieldContent(value).validateChunks(sourceField, chunks);
+                    if (error != null) {
+                        return error;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private String validateChunks(String sourceField, List<?> chunks) {
+        for (Object chunkObj : chunks) {
+            if (chunkObj instanceof Map<?, ?> chunk) {
+                if (chunk.get(SemanticTextField.CHUNKED_INPUT_INDEX_FIELD) instanceof Number inputIndex) {
+                    if (getMapValue(inputIndex.intValue()) == null) {
+                        return "no object value at input index [" + inputIndex + "] of [" + sourceField + "]";
+                    }
+                } else if (chunk.get(SemanticTextField.CHUNKED_START_OFFSET_FIELD) instanceof Number start
+                    && chunk.get(SemanticTextField.CHUNKED_END_OFFSET_FIELD) instanceof Number end) {
+                        try {
+                            locate(start.intValue(), end.intValue());
+                        } catch (IndexOutOfBoundsException e) {
+                            return e.getMessage() + " for the value of [" + sourceField + "]";
+                        }
+                    }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @return the index of the text value the offsets fall in, and the start and end offsets within that value
+     */
+    private int[] locate(int startOffset, int endOffset) {
         if (textValues.isEmpty()) {
             throw new IndexOutOfBoundsException("Chunk text offset [" + startOffset + ", " + endOffset + "] is out of bounds");
         }
@@ -134,7 +197,11 @@ public class SemanticFieldContent {
             throw new IndexOutOfBoundsException("End offset [" + endOffset + "] crosses a text value boundary");
         }
 
-        return currentTextValue.substring(currentStartOffset, currentEndOffset);
+        if (currentEndOffset < currentStartOffset) {
+            throw new IndexOutOfBoundsException("End offset [" + endOffset + "] is before start offset [" + startOffset + "]");
+        }
+
+        return new int[] { textValueIndex, currentStartOffset, currentEndOffset };
     }
 
     Map<?, ?> getMapValue(int inputIndex) {

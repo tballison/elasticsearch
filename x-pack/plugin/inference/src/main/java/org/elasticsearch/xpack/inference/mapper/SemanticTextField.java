@@ -74,6 +74,7 @@ public record SemanticTextField(
     static final String CHUNKED_START_OFFSET_FIELD = "start_offset";
     static final String CHUNKED_END_OFFSET_FIELD = "end_offset";
     static final String CHUNKED_INPUT_INDEX_FIELD = "input_index";
+    static final String CHUNKED_LOCATORS_FIELD = "locators";
     public static final String MODEL_SETTINGS_FIELD = "model_settings";
     static final String CHUNKING_SETTINGS_FIELD = "chunking_settings";
 
@@ -99,28 +100,48 @@ public record SemanticTextField(
         @Nullable
         private final Integer inputIndex;
         private final BytesReference rawEmbeddings;
+        @Nullable
+        private final ChunkLocators locators;
 
         /** Text-form chunk (used by the legacy semantic_text format). */
         public Chunk(String text, BytesReference rawEmbeddings) {
-            this(text, NO_OFFSET, NO_OFFSET, null, rawEmbeddings);
+            this(text, NO_OFFSET, NO_OFFSET, null, rawEmbeddings, null);
         }
 
         /** Offset-form chunk, identifying a character span in the original source field. */
         public Chunk(int startOffset, int endOffset, BytesReference rawEmbeddings) {
-            this(null, startOffset, endOffset, null, rawEmbeddings);
+            this(startOffset, endOffset, rawEmbeddings, null);
+        }
+
+        /** Offset-form chunk with an optional {@link ChunkLocators}. */
+        public Chunk(int startOffset, int endOffset, BytesReference rawEmbeddings, @Nullable ChunkLocators locators) {
+            this(null, startOffset, endOffset, null, rawEmbeddings, locators);
         }
 
         /** Input-index-form chunk, identifying which of several input values the chunk refers to. */
         public Chunk(int inputIndex, BytesReference rawEmbeddings) {
-            this(null, NO_OFFSET, NO_OFFSET, inputIndex, rawEmbeddings);
+            this(inputIndex, rawEmbeddings, null);
         }
 
-        private Chunk(@Nullable String text, int startOffset, int endOffset, @Nullable Integer inputIndex, BytesReference rawEmbeddings) {
+        /** Input-index-form chunk with an optional {@link ChunkLocators}. */
+        public Chunk(int inputIndex, BytesReference rawEmbeddings, @Nullable ChunkLocators locators) {
+            this(null, NO_OFFSET, NO_OFFSET, inputIndex, rawEmbeddings, locators);
+        }
+
+        private Chunk(
+            @Nullable String text,
+            int startOffset,
+            int endOffset,
+            @Nullable Integer inputIndex,
+            BytesReference rawEmbeddings,
+            @Nullable ChunkLocators locators
+        ) {
             this.text = text;
             this.startOffset = startOffset;
             this.endOffset = endOffset;
             this.inputIndex = inputIndex;
             this.rawEmbeddings = rawEmbeddings;
+            this.locators = locators;
         }
 
         @Nullable
@@ -145,6 +166,11 @@ public record SemanticTextField(
             return rawEmbeddings;
         }
 
+        @Nullable
+        public ChunkLocators locators() {
+            return locators;
+        }
+
         @Override
         public boolean equals(Object o) {
             if (this == o) return true;
@@ -154,12 +180,13 @@ public record SemanticTextField(
                 && endOffset == that.endOffset
                 && Objects.equals(text, that.text)
                 && Objects.equals(inputIndex, that.inputIndex)
-                && Objects.equals(rawEmbeddings, that.rawEmbeddings);
+                && Objects.equals(rawEmbeddings, that.rawEmbeddings)
+                && Objects.equals(locators, that.locators);
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(text, startOffset, endOffset, inputIndex, rawEmbeddings);
+            return Objects.hash(text, startOffset, endOffset, inputIndex, rawEmbeddings, locators);
         }
     }
 
@@ -189,6 +216,15 @@ public record SemanticTextField(
 
     public static String getOffsetsFieldName(String fieldName) {
         return getChunksFieldName(fieldName) + "." + CHUNKED_OFFSET_FIELD;
+    }
+
+    public static String getLocatorsFieldName(String fieldName) {
+        return getChunksFieldName(fieldName) + "." + CHUNKED_LOCATORS_FIELD;
+    }
+
+    /** Internal stored field on each chunk's nested document holding its full {@link ChunkLocators}, to rebuild it at fetch. */
+    public static String getLocatorsStoredFieldName(String fieldName) {
+        return getLocatorsFieldName(fieldName) + "._stored";
     }
 
     protected record ParserContext(boolean useLegacyFormat, String fieldName, XContentType xContentType) {}
@@ -265,6 +301,9 @@ public record SemanticTextField(
                     builder.field(CHUNKED_START_OFFSET_FIELD, chunk.startOffset);
                     builder.field(CHUNKED_END_OFFSET_FIELD, chunk.endOffset);
                 }
+                if (chunk.locators != null) {
+                    builder.field(CHUNKED_LOCATORS_FIELD, chunk.locators);
+                }
                 XContentParser parser = XContentHelper.createParserNotCompressed(
                     XContentParserConfiguration.EMPTY,
                     chunk.rawEmbeddings,
@@ -329,10 +368,14 @@ public record SemanticTextField(
             Integer endOffset = (Integer) args[2];
             Integer inputIndex = (Integer) args[3];
             BytesReference rawEmbeddings = (BytesReference) args[4];
+            ChunkLocators locators = (ChunkLocators) args[5];
 
             if (context.useLegacyFormat()) {
                 if (text == null) {
                     throw new IllegalArgumentException("Missing chunk text");
+                }
+                if (locators != null) {
+                    throw new IllegalArgumentException("[" + CHUNKED_LOCATORS_FIELD + "] is not supported in the legacy chunk format");
                 }
 
                 return new Chunk(text, rawEmbeddings);
@@ -353,7 +396,7 @@ public record SemanticTextField(
                     );
                 }
 
-                return new Chunk(inputIndex, rawEmbeddings);
+                return new Chunk(inputIndex, rawEmbeddings, locators);
             }
 
             if (startOffset == null || endOffset == null) {
@@ -369,7 +412,7 @@ public record SemanticTextField(
                         + "]"
                 );
             }
-            return new Chunk(startOffset, endOffset, rawEmbeddings);
+            return new Chunk(startOffset, endOffset, rawEmbeddings, locators);
         }
     );
 
@@ -406,6 +449,7 @@ public record SemanticTextField(
             b.copyCurrentStructure(p);
             return BytesReference.bytes(b);
         }, new ParseField(CHUNKED_EMBEDDINGS_FIELD), ObjectParser.ValueType.OBJECT_ARRAY);
+        CHUNKS_PARSER.declareObject(optionalConstructorArg(), (p, c) -> ChunkLocators.parse(p), new ParseField(CHUNKED_LOCATORS_FIELD));
     }
 
     private static Map<String, List<Chunk>> parseChunksMap(XContentParser parser, ParserContext context) throws IOException {

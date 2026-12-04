@@ -72,32 +72,76 @@ public class ElasticInferenceServiceDocumentExtractionResponseEntity {
             PARSER.declareObjectArray(constructorArg(), DocumentExtractionResultEntry.PARSER::apply, new ParseField("results"));
         }
 
-        record DocumentExtractionResultEntry(String content, String format, Map<String, Object> metadata) {
+        /**
+         * One extracted document. {@code content}, {@code format} and {@code metadata} are always understood; the other fields are
+         * optional additions (chunks with embeddings, embedded files) that are passed on as they are when the service returns them.
+         */
+        record DocumentExtractionResultEntry(
+            String content,
+            String format,
+            Map<String, Object> metadata,
+            String embeddingModel,
+            Integer embeddingDimensions,
+            List<Map<String, Object>> chunks,
+            List<DocumentExtractionResultEntry> attachments,
+            String error,
+            String status
+        ) {
+
+            public static final ConstructingObjectParser<DocumentExtractionResultEntry, Void> PARSER = createParser(true);
+            // an attachment that failed has an error and no content
+            private static final ConstructingObjectParser<DocumentExtractionResultEntry, Void> ATTACHMENT_PARSER = createParser(false);
 
             @SuppressWarnings("unchecked")
-            public static final ConstructingObjectParser<DocumentExtractionResultEntry, Void> PARSER = new ConstructingObjectParser<>(
-                DocumentExtractionResultEntry.class.getSimpleName(),
-                true,
-                args -> new DocumentExtractionResultEntry(
-                    (String) args[0],
-                    Objects.requireNonNullElse((String) args[1], MARKDOWN_RESPONSE_FORMAT),
-                    (Map<String, Object>) args[2]
-                )
-            );
-
-            static {
-                PARSER.declareString(constructorArg(), new ParseField("content"));
-                PARSER.declareString(optionalConstructorArg(), new ParseField("format"));
-                PARSER.declareField(
+            private static ConstructingObjectParser<DocumentExtractionResultEntry, Void> createParser(boolean contentRequired) {
+                var parser = new ConstructingObjectParser<DocumentExtractionResultEntry, Void>(
+                    DocumentExtractionResultEntry.class.getSimpleName(),
+                    true,
+                    args -> new DocumentExtractionResultEntry(
+                        Objects.requireNonNullElse((String) args[0], ""),
+                        Objects.requireNonNullElse((String) args[1], MARKDOWN_RESPONSE_FORMAT),
+                        (Map<String, Object>) args[2],
+                        (String) args[3],
+                        (Integer) args[4],
+                        (List<Map<String, Object>>) args[5],
+                        (List<DocumentExtractionResultEntry>) args[6],
+                        (String) args[7],
+                        (String) args[8]
+                    )
+                );
+                parser.declareString(contentRequired ? constructorArg() : optionalConstructorArg(), new ParseField("content"));
+                parser.declareString(optionalConstructorArg(), new ParseField("format"));
+                parser.declareField(
                     optionalConstructorArg(),
-                    (parser, context) -> parser.mapOrdered(),
+                    (p, context) -> p.mapOrdered(),
                     new ParseField("metadata"),
                     ObjectParser.ValueType.OBJECT
                 );
+                parser.declareString(optionalConstructorArg(), new ParseField("embedding_model"));
+                parser.declareInt(optionalConstructorArg(), new ParseField("embedding_dimensions"));
+                parser.declareObjectArray(optionalConstructorArg(), (p, context) -> p.mapOrdered(), new ParseField("chunks"));
+                parser.declareObjectArray(
+                    optionalConstructorArg(),
+                    (p, context) -> ATTACHMENT_PARSER.apply(p, context),
+                    new ParseField("attachments")
+                );
+                parser.declareString(optionalConstructorArg(), new ParseField("error"));
+                parser.declareString(optionalConstructorArg(), new ParseField("status"));
+                return parser;
             }
 
             public DocumentExtractionResults.Result toResult() {
-                return new DocumentExtractionResults.Result(content, format, metadata);
+                return new DocumentExtractionResults.Result(
+                    content,
+                    format,
+                    metadata,
+                    embeddingModel,
+                    embeddingDimensions,
+                    chunks,
+                    attachments == null ? null : attachments.stream().map(DocumentExtractionResultEntry::toResult).toList(),
+                    error,
+                    status
+                );
             }
         }
     }

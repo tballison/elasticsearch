@@ -37,7 +37,8 @@ import static org.elasticsearch.xcontent.ConstructingObjectParser.optionalConstr
  * This class handles the parsing of inputs used by the {@link TaskType#DOCUMENT_EXTRACTION} task type. The input for this task is
  * specified as a list of "content" objects, each of which specifies the {@link DataType}, {@link DataFormat} and the String value of a
  * document to extract content from. The {@code format} field is optional, and if not specified will use the default {@link DataFormat}
- * for the given {@link DataType}:
+ * for the given {@link DataType}. The {@code type} field is optional too: without it the input is a {@link DataType#FILE}, whose
+ * format the service detects itself, and its base64 value may be plain base64 instead of a data URI:
  * <pre>
  * "input": [
  *   {
@@ -59,10 +60,33 @@ public record DocumentExtractionRequest(List<InferenceString> inputs, Map<String
 
     /**
      * The {@link DataType}s that can be used as document extraction inputs. Extraction works on binary document formats (e.g. PDFs),
-     * images of documents (via OCR) and web pages ({@link DataType#HTML}), not on raw text.
+     * images of documents (via OCR), web pages ({@link DataType#HTML}) and files whose
+     * format the service detects itself ({@link DataType#FILE}), not on raw text.
      */
     public static final Set<DataType> SUPPORTED_DOCUMENT_EXTRACTION_DATA_TYPES = Collections.unmodifiableSet(
-        EnumSet.of(DataType.PDF, DataType.IMAGE, DataType.HTML)
+        EnumSet.of(DataType.PDF, DataType.IMAGE, DataType.HTML, DataType.FILE)
+    );
+
+    /** Media type given to a {@link DataType#FILE} input sent as plain base64, which names none. */
+    static final String UNKNOWN_MEDIA_TYPE_PREFIX = "data:application/octet-stream;base64,";
+
+    /**
+     * Like {@link InferenceString#PARSER}, but the caller does not have to say what the input is: {@code type} is optional (without
+     * it the input is a {@link DataType#FILE}), and a base64 {@link DataType#FILE} may be plain base64 instead of a data URI.
+     */
+    private static final ConstructingObjectParser<InferenceString, Void> CONTENT_PARSER = new ConstructingObjectParser<>(
+        "document_extraction_content",
+        args -> {
+            var type = Objects.requireNonNullElse((DataType) args[0], DataType.FILE);
+            var format = (DataFormat) args[1];
+            var value = (String) args[2];
+            if (type == DataType.FILE
+                && (format == null || format == DataFormat.BASE64)
+                && InferenceString.tryParseDataUri(value) == null) {
+                value = UNKNOWN_MEDIA_TYPE_PREFIX + value;
+            }
+            return new InferenceString(type, format, value);
+        }
     );
 
     private static final ConstructingObjectParser<InferenceString, Void> INPUT_ITEM_PARSER = new ConstructingObjectParser<>(
@@ -77,7 +101,10 @@ public record DocumentExtractionRequest(List<InferenceString> inputs, Map<String
     );
 
     static {
-        INPUT_ITEM_PARSER.declareObject(constructorArg(), InferenceString.PARSER, new ParseField(CONTENT_FIELD));
+        CONTENT_PARSER.declareString(optionalConstructorArg(), DataType::fromString, new ParseField(InferenceString.TYPE_FIELD));
+        CONTENT_PARSER.declareString(optionalConstructorArg(), DataFormat::fromString, new ParseField(InferenceString.FORMAT_FIELD));
+        CONTENT_PARSER.declareString(constructorArg(), new ParseField(InferenceString.VALUE_FIELD));
+        INPUT_ITEM_PARSER.declareObject(constructorArg(), CONTENT_PARSER, new ParseField(CONTENT_FIELD));
 
         PARSER.declareObjectArray(constructorArg(), INPUT_ITEM_PARSER::apply, new ParseField(INPUT_FIELD));
         PARSER.declareField(

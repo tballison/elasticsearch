@@ -78,6 +78,30 @@ public class SemanticFieldContentTests extends ESTestCase {
         assertThrows(IndexOutOfBoundsException.class, () -> content.getChunkText(0, 1));
     }
 
+    public void testValidateSuppliedChunks() {
+        Map<String, Object> doc = Map.of("f", "short text", "multi", List.of("ab", "cdef"));
+        assertNull(SemanticFieldContent.validateSuppliedChunks(supplied("f", 0, 10), doc::get, false));
+        assertNull(SemanticFieldContent.validateSuppliedChunks(supplied("multi", 3, 7), doc::get, false));
+        assertThat(SemanticFieldContent.validateSuppliedChunks(supplied("f", 0, 500), doc::get, false), containsString("End offset [500]"));
+        assertThat(SemanticFieldContent.validateSuppliedChunks(supplied("f", 50, 60), doc::get, false), containsString("out of bounds"));
+        assertThat(SemanticFieldContent.validateSuppliedChunks(supplied("multi", 0, 5), doc::get, false), containsString("boundary"));
+        // no value for the source field: an error for a whole document, not checkable for a partial update
+        assertThat(SemanticFieldContent.validateSuppliedChunks(supplied("missing", 0, 5), doc::get, false), containsString("[missing]"));
+        assertNull(SemanticFieldContent.validateSuppliedChunks(supplied("missing", 0, 5), doc::get, true));
+        assertThat(
+            SemanticFieldContent.validateSuppliedChunks(
+                Map.of("inference", Map.of("chunks", Map.of("f", List.of(Map.of("input_index", 0))))),
+                doc::get,
+                false
+            ),
+            containsString("input index [0]")
+        );
+    }
+
+    private static Map<String, Object> supplied(String sourceField, int start, int end) {
+        return Map.of("inference", Map.of("chunks", Map.of(sourceField, List.of(Map.of("start_offset", start, "end_offset", end)))));
+    }
+
     public void testResolveErrors() {
         SemanticFieldContent content = new SemanticFieldContent(List.of("hello", "world"));
         String fieldName = "my_field";

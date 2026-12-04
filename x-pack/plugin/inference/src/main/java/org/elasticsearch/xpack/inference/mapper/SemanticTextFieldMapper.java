@@ -268,6 +268,7 @@ public class SemanticTextFieldMapper extends SemanticFieldMapper {
                 chunksField.add(chunkTextField);
             } else {
                 chunksField.add(new OffsetSourceFieldMapper.Builder(CHUNKED_OFFSET_FIELD));
+                chunksField.add(createLocatorsField());
             }
             return chunksField;
         }

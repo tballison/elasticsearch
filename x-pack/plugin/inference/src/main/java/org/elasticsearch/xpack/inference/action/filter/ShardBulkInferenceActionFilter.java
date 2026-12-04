@@ -73,6 +73,8 @@ import org.elasticsearch.xpack.core.inference.results.ChunkedInferenceError;
 import org.elasticsearch.xpack.core.inference.results.EmbeddingResults;
 import org.elasticsearch.xpack.inference.InferenceException;
 import org.elasticsearch.xpack.inference.InferenceLicenceCheck;
+import org.elasticsearch.xpack.inference.file.FileMappings;
+import org.elasticsearch.xpack.inference.mapper.SemanticFieldContent;
 import org.elasticsearch.xpack.inference.mapper.SemanticTextField;
 import org.elasticsearch.xpack.inference.mapper.SemanticTextFieldMapper;
 import org.elasticsearch.xpack.inference.mapper.SemanticTextUtils;
@@ -280,6 +282,7 @@ public class ShardBulkInferenceActionFilter implements MappedActionFilter {
         private final boolean useLegacyFormat;
         private final IndexVersion indexVersion;
         private final Map<String, InferenceFieldMetadata> fieldInferenceMap;
+        private final Set<String> suppliedOnlyFields;
         private final BulkShardRequest bulkShardRequest;
         private final Runnable onCompletion;
         private final AtomicArray<FieldInferenceResponseAccumulator> inferenceResults;
@@ -295,6 +298,7 @@ public class ShardBulkInferenceActionFilter implements MappedActionFilter {
             this.useLegacyFormat = InferenceMetadataFieldsMapper.isEnabled(indexMetadata.getSettings()) == false;
             this.indexVersion = indexMetadata.getCreationVersion();
             this.fieldInferenceMap = fieldInferenceMap;
+            this.suppliedOnlyFields = FileMappings.suppliedOnlyFields(indexMetadata);
             this.bulkShardRequest = bulkShardRequest;
             this.inferenceResults = new AtomicArray<>(bulkShardRequest.items().length);
             this.onCompletion = onCompletion;
@@ -736,9 +740,45 @@ public class ShardBulkInferenceActionFilter implements MappedActionFilter {
                         EXPLICIT_NULL
                     );
                     if (inferenceMetadataFieldsValue != null) {
-                        // Inference has already been computed
+                        // Inference has already been computed. For a field the file API manages, offsets that do not fit the
+                        // document's values would only fail when the document is searched, so reject them here. Other fields
+                        // keep accepting them, as they always have.
+                        String invalidChunk = suppliedOnlyFields.contains(field)
+                            ? SemanticFieldContent.validateSuppliedChunks(
+                                inferenceMetadataFieldsValue,
+                                sourceField -> XContentMapValues.extractValue(sourceField, docMap),
+                                indexRequest.isUpdateRequest()
+                            )
+                            : null;
+                        if (invalidChunk != null) {
+                            setInferenceResponseFailure(
+                                itemIndex,
+                                new ElasticsearchStatusException(
+                                    "Invalid chunks supplied for field [{}]: {}",
+                                    RestStatus.BAD_REQUEST,
+                                    field,
+                                    invalidChunk
+                                )
+                            );
+                        }
                         continue;
                     }
+                }
+
+                if (suppliedOnlyFields.contains(field) && hasValue(entry.getSourceFields(), docMap)) {
+                    // Computing inference here would silently replace chunks that only the file API can produce
+                    setInferenceResponseFailure(
+                        itemIndex,
+                        new ElasticsearchStatusException(
+                            "Field [{}] is managed by the file API: its text cannot be written without its chunks. "
+                                + "Use the _file API, or supply [{}] with the text (when copying documents, read them with "
+                                + "[_source.exclude_vectors: false])",
+                            RestStatus.BAD_REQUEST,
+                            field,
+                            InferenceMetadataFieldsMapper.NAME
+                        )
+                    );
+                    break;
                 }
 
                 int order = 0;
@@ -833,6 +873,16 @@ public class ShardBulkInferenceActionFilter implements MappedActionFilter {
                 (inferenceId, requests) -> requestsMap.computeIfAbsent(inferenceId, k -> new ArrayList<>()).addAll(requests)
             );
             return inputLength;
+        }
+
+        private static boolean hasValue(String[] sourceFields, Map<String, Object> docMap) {
+            for (String sourceField : sourceFields) {
+                Object value = XContentMapValues.extractValue(sourceField, docMap, EXPLICIT_NULL);
+                if (value != null && value != EXPLICIT_NULL) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         private long addInferenceRequestsForSourceFieldValues(

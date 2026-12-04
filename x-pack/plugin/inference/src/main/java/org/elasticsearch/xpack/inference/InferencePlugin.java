@@ -59,6 +59,7 @@ import org.elasticsearch.plugins.internal.InternalSearchPlugin;
 import org.elasticsearch.plugins.internal.rewriter.QueryRewriteInterceptor;
 import org.elasticsearch.rest.RestHandler;
 import org.elasticsearch.rest.RestHeaderDefinition;
+import org.elasticsearch.search.fetch.FetchSubPhase;
 import org.elasticsearch.search.fetch.subphase.highlight.Highlighter;
 import org.elasticsearch.search.rank.RankBuilder;
 import org.elasticsearch.search.rank.RankDoc;
@@ -137,8 +138,24 @@ import org.elasticsearch.xpack.inference.external.http.sender.HttpRequestSender;
 import org.elasticsearch.xpack.inference.external.http.sender.RequestExecutorServiceSettings;
 import org.elasticsearch.xpack.inference.external.http.sender.Sender;
 import org.elasticsearch.xpack.inference.features.InferenceFeatureService;
+import org.elasticsearch.xpack.inference.file.DocumentExtractionClient;
+import org.elasticsearch.xpack.inference.file.FileMappings;
+import org.elasticsearch.xpack.inference.file.InferenceDocumentExtractionClient;
+import org.elasticsearch.xpack.inference.file.action.BulkFileAction;
+import org.elasticsearch.xpack.inference.file.action.DeleteFileAction;
+import org.elasticsearch.xpack.inference.file.action.GetFileAction;
+import org.elasticsearch.xpack.inference.file.action.PutFileAction;
+import org.elasticsearch.xpack.inference.file.action.TransportBulkFileAction;
+import org.elasticsearch.xpack.inference.file.action.TransportDeleteFileAction;
+import org.elasticsearch.xpack.inference.file.action.TransportGetFileAction;
+import org.elasticsearch.xpack.inference.file.action.TransportPutFileAction;
+import org.elasticsearch.xpack.inference.file.rest.RestBulkFileAction;
+import org.elasticsearch.xpack.inference.file.rest.RestDeleteFileAction;
+import org.elasticsearch.xpack.inference.file.rest.RestGetFileAction;
+import org.elasticsearch.xpack.inference.file.rest.RestPutFileAction;
 import org.elasticsearch.xpack.inference.highlight.SemanticTextHighlighter;
 import org.elasticsearch.xpack.inference.logging.ThrottlerManager;
+import org.elasticsearch.xpack.inference.mapper.InferenceFieldsHitFieldFetchSubPhase;
 import org.elasticsearch.xpack.inference.mapper.OffsetSourceFieldMapper;
 import org.elasticsearch.xpack.inference.mapper.SemanticFieldMapper;
 import org.elasticsearch.xpack.inference.mapper.SemanticInferenceMetadataFieldsMapper;
@@ -369,7 +386,11 @@ public class InferencePlugin extends Plugin
             new ActionHandler(RefreshAuthorizedEndpointsAction.INSTANCE, TransportRefreshAuthorizedEndpointsAction.class),
             new ActionHandler(GetRegionPolicyAction.INSTANCE, TransportGetRegionPolicyAction.class),
             new ActionHandler(PutRegionPolicyAction.INSTANCE, TransportPutRegionPolicyAction.class),
-            new ActionHandler(DeleteRegionPolicyAction.INSTANCE, TransportDeleteRegionPolicyAction.class)
+            new ActionHandler(DeleteRegionPolicyAction.INSTANCE, TransportDeleteRegionPolicyAction.class),
+            new ActionHandler(PutFileAction.INSTANCE, TransportPutFileAction.class),
+            new ActionHandler(GetFileAction.INSTANCE, TransportGetFileAction.class),
+            new ActionHandler(DeleteFileAction.INSTANCE, TransportDeleteFileAction.class),
+            new ActionHandler(BulkFileAction.INSTANCE, TransportBulkFileAction.class)
         );
     }
 
@@ -393,7 +414,11 @@ public class InferencePlugin extends Plugin
             new RestDeleteCCMConfigurationAction(ccmFeature.get()),
             new RestGetRegionPolicyAction(),
             new RestPutRegionPolicyAction(),
-            new RestDeleteRegionPolicyAction()
+            new RestDeleteRegionPolicyAction(),
+            new RestPutFileAction(),
+            new RestGetFileAction(),
+            new RestDeleteFileAction(),
+            new RestBulkFileAction()
         );
     }
 
@@ -575,6 +600,12 @@ public class InferencePlugin extends Plugin
         components.add(inferencePreferencesCache);
 
         components.add(new PluginComponentBinding<>(ElasticInferenceServiceSettings.class, inferenceServiceSettings));
+        components.add(
+            new PluginComponentBinding<>(
+                DocumentExtractionClient.class,
+                new InferenceDocumentExtractionClient(settings, services.client(), services.threadPool())
+            )
+        );
 
         return components;
     }
@@ -918,6 +949,8 @@ public class InferencePlugin extends Plugin
         settings.add(INDICES_INFERENCE_BATCH_SIZE);
         settings.add(INDICES_INFERENCE_MAX_BINARY_INPUT_SIZE);
         settings.add(INFERENCE_QUERY_TIMEOUT);
+        settings.add(InferenceDocumentExtractionClient.INFERENCE_ID_SETTING);
+        settings.add(FileMappings.INFERENCE_ID_SETTING);
         settings.addAll(InferenceEndpointRegistry.getSettingsDefinitions());
         settings.addAll(ElasticInferenceServiceSettings.getSettingsDefinitions());
         settings.addAll(CCMSettings.getSettingsDefinitions());
@@ -1003,6 +1036,11 @@ public class InferencePlugin extends Plugin
             ),
             new RetrieverSpec<>(new ParseField(RandomRankBuilder.NAME), RandomRankRetrieverBuilder::fromXContent)
         );
+    }
+
+    @Override
+    public List<FetchSubPhase> getFetchSubPhases(FetchPhaseConstructionContext context) {
+        return List.of(new InferenceFieldsHitFieldFetchSubPhase());
     }
 
     @Override

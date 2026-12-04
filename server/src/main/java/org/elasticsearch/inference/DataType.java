@@ -25,7 +25,9 @@ public enum DataType {
     AUDIO(DataFormat.BASE64, EnumSet.of(DataFormat.BASE64, DataFormat.URL)),
     VIDEO(DataFormat.BASE64, EnumSet.of(DataFormat.BASE64, DataFormat.URL)),
     PDF(DataFormat.BASE64, EnumSet.of(DataFormat.BASE64, DataFormat.URL)),
-    HTML(DataFormat.URL, EnumSet.of(DataFormat.URL));
+    HTML(DataFormat.URL, EnumSet.of(DataFormat.URL)),
+    /** A file whose format the service detects itself. Accepted by document extraction only. */
+    FILE(DataFormat.BASE64, EnumSet.of(DataFormat.BASE64, DataFormat.URL));
 
     private final DataFormat defaultFormat;
     private final EnumSet<DataFormat> supportedFormats;
