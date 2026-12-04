@@ -1,0 +1,29 @@
+meta {
+  name: Get the file
+  type: http
+  seq: 5
+}
+
+get {
+  url: {{baseUrl}}/{{index}}/_file/replace-me
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  test("found", () => expect(res.body.found).to.equal(true));
+  test("one document", () => expect(res.body.documents.length).to.equal(1));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  Status of the file and the documents derived from it.
+}

@@ -1,0 +1,101 @@
+meta {
+  name: Filter chunks by locator
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/{{flatIndex}}/_search
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "size": 1,
+    "_source": [
+      "content"
+    ],
+    "fields": [
+      "_inference_fields"
+    ],
+    "query": {
+      "nested": {
+        "path": "content.inference.chunks",
+        "query": {
+          "bool": {
+            "must": {
+              "knn": {
+                "field": "content.inference.chunks.embeddings",
+                "query_vector_builder": {
+                  "text_embedding": {
+                    "model_id": "doc-ai-embeddings",
+                    "model_text": "why the colonies declared independence from the British king"
+                  }
+                },
+                "k": 5
+              }
+            },
+            "filter": {
+              "prefix": {
+                "content.inference.chunks.locators.embedded.id_path": "/2/5/8"
+              }
+            }
+          }
+        },
+        "inner_hits": {
+          "size": 3,
+          "_source": false
+        }
+      }
+    }
+  }
+}
+
+assert {
+  res.status: eq 200
+}
+
+script:post-response {
+  const hit = res.body.hits.hits[0];
+  const inf = (hit.fields && hit.fields._inference_fields ? hit.fields._inference_fields[0] : hit._source._inference_fields);
+  const chunks = inf.content.inference.chunks.content;
+  const matched = hit.inner_hits["content.inference.chunks"].hits.hits.map(ih => {
+    const c = chunks[ih._nested.offset];
+    return {
+      chunk: ih._nested.offset,
+      score: ih._score,
+      start_offset: c.start_offset,
+      end_offset: c.end_offset,
+      locators: c.locators || null,
+      text: hit._source.content.substring(c.start_offset, c.end_offset).slice(0, 80)
+    };
+  });
+  bru.setVar("flatChunks", JSON.stringify(matched));
+  console.log(JSON.stringify(matched, null, 2));
+}
+
+tests {
+  const matched = JSON.parse(bru.getVar("flatChunks"));
+  test("one document: the flattened file", () => expect(res.body.hits.hits[0]._id).to.equal("nested-docx"));
+  test("every matched chunk is inside attachment /2/5/8", () => matched.forEach(m =>
+    expect(m.locators.embedded[0].id_path.startsWith("/2/5/8")).to.equal(true)));
+  test("best chunk is the Declaration", () => {
+    expect(matched[0].locators.embedded[0].id_path).to.equal("/2/5/8/9");
+    expect(matched[0].text).to.contain("We must, therefore, acquiesce");
+  });
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  Chunk locators are searchable. In the flattened index every attachment chunk carries an `embedded` locator
+  (`id_path`, `name`) naming the attachment it came from, so a semantic search can be restricted to one branch of
+  the attachment tree. The filter runs per chunk, inside the nested query.
+
+  What is real today: stock Tika gives text chunks offsets only, so there are no page locators (`paginated.page`) to
+  filter on yet; the `embedded` locators here are added by `_file` when it flattens attachments.
+}

@@ -1,0 +1,51 @@
+meta {
+  name: Filter on a metadata key
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/{{index}}/_search
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "size": 10,
+    "query": {
+      "bool": {
+        "filter": [
+          {
+            "term": {
+              "metadata.pdf:docinfo:keywords": "Keyword1 Keyword2"
+            }
+          }
+        ]
+      }
+    },
+    "_source": [
+      "file.name",
+      "metadata.pdf:docinfo:keywords",
+      "metadata.pdf:docinfo:creator-tool"
+    ]
+  }
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  test("found the PDF", () => expect(res.body.hits.hits[0]._id).to.equal("various-pdf"));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  Every other property the file carried is kept under `metadata.*` and is filterable,
+  with no mapping per key.
+}

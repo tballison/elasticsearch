@@ -1,0 +1,28 @@
+meta {
+  name: Delete the file
+  type: http
+  seq: 6
+}
+
+delete {
+  url: {{baseUrl}}/{{index}}/_file/replace-me
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  test("deleted 1", () => expect(res.body.deleted).to.equal(1));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  Removes the file and everything derived from it.
+}

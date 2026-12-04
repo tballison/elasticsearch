@@ -1,0 +1,10 @@
+{
+  "version": "1",
+  "name": "Document AI demo",
+  "type": "collection",
+  "ignore": [
+    "node_modules",
+    ".git",
+    "samples"
+  ]
+}

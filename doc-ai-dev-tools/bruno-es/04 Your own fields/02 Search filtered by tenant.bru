@@ -1,0 +1,61 @@
+meta {
+  name: Search filtered by tenant
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/{{index}}/_search
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "size": 10,
+    "query": {
+      "bool": {
+        "must": [
+          {
+            "match": {
+              "content.text": "attachment"
+            }
+          }
+        ],
+        "filter": [
+          {
+            "term": {
+              "tenant.keyword": "acme"
+            }
+          }
+        ]
+      }
+    },
+    "_source": [
+      "tenant",
+      "matter",
+      "title",
+      "resource_type",
+      "embedded_path"
+    ]
+  }
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  const hits = res.body.hits.hits;
+  test("hits", () => expect(hits.length).to.be.above(0));
+  test("all acme", () => hits.forEach(h => expect(h._source.tenant).to.equal("acme")));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  Filter on your own field like any other.
+}

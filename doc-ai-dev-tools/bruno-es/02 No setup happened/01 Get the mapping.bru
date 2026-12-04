@@ -1,0 +1,40 @@
+meta {
+  name: Get the mapping
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/{{index}}/_mapping
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  const m = res.body[bru.getEnvVar("index")].mappings;
+  test("content is semantic_text", () => expect(m.properties.content.type).to.equal("semantic_text"));
+  test("inference endpoint", () => expect(m.properties.content.inference_id).to.equal("doc-ai-embeddings"));
+  test("model settings came from the first document", () => {
+    expect(m.properties.content.model_settings.dimensions).to.equal(1024);
+    expect(m.properties.content.model_settings.similarity).to.equal("cosine");
+  });
+  test("lexical sub-field", () => expect(m.properties.content.fields.text.type).to.equal("text"));
+  test("no hand-rolled chunks field", () => expect(m.properties).to.not.have.property("chunks"));
+  test("metadata is flattened", () => expect(m.properties.metadata.type).to.equal("flattened"));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  The mapping the first call created: `content` is a `semantic_text` field (endpoint `doc-ai-embeddings`) with a plain
+  `content.text` sub-field for lexical search; metadata, file info. Its `model_settings` (1024 dims, cosine) were filled in
+  by the first document, whose chunks and vectors came from the parser. No index template, pipeline or field mapping was set
+  up by hand; the inference endpoint exists only for query-time inference.
+}

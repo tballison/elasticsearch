@@ -1,0 +1,42 @@
+meta {
+  name: Put a different file under the same id
+  type: http
+  seq: 3
+}
+
+put {
+  url: {{baseUrl}}/{{index}}/_file/replace-me
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "source": {
+      "data": "{{fileData}}",
+      "filename": "{{fileName}}"
+    }
+  }
+}
+
+assert {
+  res.status: eq 200
+}
+
+script:pre-request {
+  require('./lib/file').useFile('testPDF_twoAuthors.pdf');
+}
+
+tests {
+  test("indexed", () => expect(res.body.status).to.equal("ok"));
+  test("10 stale documents removed", () => expect(res.body.replaced_stale).to.equal(10));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  Replace: a one-page PDF under the same id. Attachment documents from the old file are removed.
+}

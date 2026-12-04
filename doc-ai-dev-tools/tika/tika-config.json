@@ -1,0 +1,88 @@
+{
+  "server": {
+    "host": "0.0.0.0",
+    "port": 9998
+  },
+  "engines": {
+    "jina": {
+      "openai-embedding-engine": {
+        "baseUrl": "https://api.jina.ai",
+        "apiKey": "${env:JINA_API_KEY}",
+        "model": "jina-embeddings-v5-omni-small",
+        "maxBatchSize": 16,
+        "timeoutMillis": 60000,
+        "requestParameters": {
+          "task": "retrieval.passage",
+          "normalized": true
+        }
+      }
+    },
+    "dummy": {
+      "openai-embedding-engine": {
+        "baseUrl": "http://host.docker.internal:9997",
+        "model": "dummy-8",
+        "maxBatchSize": 64
+      }
+    }
+  },
+  "inference": [
+    {
+      "id": "jina-text",
+      "enabled": false,
+      "engine": "jina",
+      "input": "TEXT",
+      "tasks": [
+        "embed"
+      ],
+      "maxChunks": 200,
+      "chunker": {
+        "markdown-chunker": {
+          "maxChunkChars": 1000,
+          "overlapChars": 0
+        }
+      }
+    },
+    {
+      "id": "dummy-text",
+      "enabled": false,
+      "engine": "dummy",
+      "input": "TEXT",
+      "tasks": [
+        "embed"
+      ],
+      "maxChunks": 5000,
+      "chunker": {
+        "markdown-chunker": {
+          "maxChunkChars": 1000,
+          "overlapChars": 0
+        }
+      }
+    }
+  ],
+  "presets": {
+    "jina": {
+      "inference": {
+        "enabled": true,
+        "bindings": [
+          "jina-text"
+        ]
+      }
+    },
+    "dummy": {
+      "inference": {
+        "enabled": true,
+        "bindings": [
+          "dummy-text"
+        ]
+      }
+    }
+  },
+  "pipes": {
+    "numClients": 2
+  },
+  "parse-context": {
+    "inference": {
+      "enabled": false
+    }
+  }
+}

@@ -1,0 +1,50 @@
+meta {
+  name: Search text that only lives in an attachment
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/{{index}}/_search
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "size": 10,
+    "query": {
+      "match_phrase": {
+        "content.text": "course of human events"
+      }
+    },
+    "_source": [
+      "file.name",
+      "resource_type",
+      "container_id",
+      "embedded_path",
+      "depth",
+      "content_type"
+    ]
+  }
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  const s = res.body.hits.hits[0]._source;
+  test("hit is an attachment", () => expect(s.resource_type).to.equal("attachment"));
+  test("points to its file", () => expect(s.container_id).to.equal("nested-docx"));
+  test("embedded path", () => expect(s.embedded_path).to.contain("embed3.txt"));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  The text is in a .txt four zips deep. The hit is that attachment, pointing back to its file.
+}

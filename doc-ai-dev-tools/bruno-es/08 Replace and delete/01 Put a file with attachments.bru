@@ -1,0 +1,42 @@
+meta {
+  name: Put a file with attachments
+  type: http
+  seq: 1
+}
+
+put {
+  url: {{baseUrl}}/{{index}}/_file/replace-me
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "source": {
+      "data": "{{fileData}}",
+      "filename": "{{fileName}}"
+    }
+  }
+}
+
+assert {
+  res.status: eq 200
+}
+
+script:pre-request {
+  require('./lib/file').useFile('test_recursive_embedded.docx');
+}
+
+tests {
+  test("indexed", () => expect(res.body.status).to.equal("ok"));
+  test("11 documents", () => expect(res.body.documents.length).to.equal(11));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  Setup: a file that produces 11 documents.
+}

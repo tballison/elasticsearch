@@ -1,0 +1,24 @@
+meta {
+  name: Delete demo indices
+  type: http
+  seq: 1
+}
+
+delete {
+  url: {{baseUrl}}/{{index}},{{flatIndex}}?ignore_unavailable=true
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  Clean slate so the demo can be re-run. The indices do not exist again until the first file is sent.
+}

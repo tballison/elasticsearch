@@ -1,0 +1,40 @@
+meta {
+  name: Poll the task
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/_tasks/{{taskId}}
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+}
+
+script:pre-request {
+  await bru.sleep(1000);
+}
+
+script:post-response {
+  // in the runner, poll until done
+  if (!res.body.completed && bru.runner) {
+    bru.runner.setNextRequest("Poll the task");
+  }
+}
+
+tests {
+  test("completed", () => expect(res.body.completed).to.equal(true));
+  test("result ok", () => expect(res.body.response.status).to.equal("ok"));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  Re-send until `completed` is true; `response` is what the synchronous call would have returned.
+}

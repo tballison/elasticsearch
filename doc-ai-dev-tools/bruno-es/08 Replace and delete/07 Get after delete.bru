@@ -1,0 +1,24 @@
+meta {
+  name: Get after delete
+  type: http
+  seq: 7
+}
+
+get {
+  url: {{baseUrl}}/{{index}}/_file/replace-me
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 404
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  Gone.
+}

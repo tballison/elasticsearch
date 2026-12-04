@@ -1,0 +1,43 @@
+meta {
+  name: Search its text
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/{{index}}/_search
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "size": 10,
+    "query": {
+      "match_phrase": {
+        "content.text": "happy new year"
+      }
+    },
+    "_source": [
+      "file.name",
+      "content"
+    ]
+  }
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  test("found the scan", () => expect(res.body.hits.hits[0]._id).to.equal("scanned-pdf"));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  The words in the image are searchable.
+}

@@ -1,0 +1,49 @@
+meta {
+  name: Search the flattened index
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/{{flatIndex}}/_search
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "size": 10,
+    "query": {
+      "match_phrase": {
+        "content.text": "course of human events"
+      }
+    },
+    "_source": [
+      "file.name",
+      "resource_type",
+      "container_id",
+      "embedded_path",
+      "depth",
+      "content_type"
+    ],
+    "track_total_hits": true
+  }
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  test("one hit", () => expect(res.body.hits.total.value).to.equal(1));
+  test("hit is the file", () => expect(res.body.hits.hits[0]._id).to.equal("nested-docx"));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  Same query, one hit: the file itself.
+}

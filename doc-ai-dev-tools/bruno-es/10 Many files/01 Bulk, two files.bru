@@ -1,0 +1,45 @@
+meta {
+  name: Bulk, two files
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/{{index}}/_file/_bulk
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/x-ndjson
+}
+
+body:text {
+  {"put": {"_id": "bulk-1"}}
+  {"source": {"data": "{{bulk1Data}}", "filename": "{{bulk1Name}}"}, "fields": {"batch": "demo"}}
+  {"put": {"_id": "bulk-2"}}
+  {"source": {"data": "{{bulk2Data}}", "filename": "{{bulk2Name}}"}, "fields": {"batch": "demo"}}
+}
+
+assert {
+  res.status: eq 200
+}
+
+script:pre-request {
+  require('./lib/file').useFile('testPDF_twoAuthors.pdf', 'bulk1');
+  require('./lib/file').useFile('testOCR.pdf', 'bulk2');
+}
+
+tests {
+  test("no errors", () => expect(res.body.errors).to.equal(false));
+  test("two items", () => expect(res.body.items.length).to.equal(2));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  NDJSON: an action line, then a body line, per file. Per-item results.
+}

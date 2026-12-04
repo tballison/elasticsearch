@@ -1,0 +1,64 @@
+meta {
+  name: Semantic query in plain language
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/{{index}}/_search
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "size": 3,
+    "query": {
+      "semantic": {
+        "field": "content",
+        "query": "why the colonies declared independence from the British king"
+      }
+    },
+    "_source": [
+      "file.name",
+      "container_id",
+      "embedded_path"
+    ],
+    "highlight": {
+      "fields": {
+        "content": {
+          "type": "semantic",
+          "number_of_fragments": 1,
+          "order": "score"
+        }
+      }
+    }
+  }
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  const hit = res.body.hits.hits[0];
+  test("found the Declaration, four zips deep", () => {
+    expect(hit._id).to.equal("nested-docx/2/5/8/9");
+    expect(hit._source.embedded_path).to.contain("embed3.txt");
+  });
+  test("points to its file", () => expect(hit._source.container_id).to.equal("nested-docx"));
+  test("best passage", () => expect(hit.highlight.content[0]).to.contain("acquiesce in the necessity"));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  A `semantic` query in plain language against `content`; the caller sends no vector. The query is embedded by the
+  `doc-ai-embeddings` endpoint (jinaai, jina-embeddings-v5-omni-small, `retrieval.query`) and matched against the vectors the parser
+  supplied at index time (same model, `retrieval.passage`). None of the query words is in the hit's text.
+  The semantic highlighter returns the best chunk's text.
+  (`match` on `content` does the same: it is a semantic query on a `semantic_text` field. Lexical search is `content.text`.)
+}

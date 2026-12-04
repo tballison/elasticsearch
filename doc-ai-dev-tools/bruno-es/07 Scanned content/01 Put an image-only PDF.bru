@@ -1,0 +1,41 @@
+meta {
+  name: Put an image-only PDF
+  type: http
+  seq: 1
+}
+
+put {
+  url: {{baseUrl}}/{{index}}/_file/scanned-pdf
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "source": {
+      "data": "{{fileData}}",
+      "filename": "{{fileName}}"
+    }
+  }
+}
+
+assert {
+  res.status: eq 200
+}
+
+script:pre-request {
+  require('./lib/file').useFile('testOCR.pdf');
+}
+
+tests {
+  test("indexed", () => expect(res.body.status).to.equal("ok"));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  A PDF with no text layer, only an image of text. Needs OCR in the local extraction service.
+}

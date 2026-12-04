@@ -1,0 +1,45 @@
+meta {
+  name: Put without waiting
+  type: http
+  seq: 1
+}
+
+put {
+  url: {{baseUrl}}/{{index}}/_file/async-pdf?wait_for_completion=false
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "source": {
+      "data": "{{fileData}}",
+      "filename": "{{fileName}}"
+    }
+  }
+}
+
+assert {
+  res.status: eq 202
+}
+
+script:pre-request {
+  require('./lib/file').useFile('testPDFVarious.pdf');
+}
+
+script:post-response {
+  bru.setVar("taskId", res.body.task);
+}
+
+tests {
+  test("task id", () => expect(res.body.task).to.be.a("string"));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  Returns a task id immediately; the file is processed in the background.
+}

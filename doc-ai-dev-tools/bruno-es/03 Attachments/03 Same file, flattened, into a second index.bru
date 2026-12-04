@@ -1,0 +1,43 @@
+meta {
+  name: Same file, flattened, into a second index
+  type: http
+  seq: 3
+}
+
+put {
+  url: {{baseUrl}}/{{flatIndex}}/_file/nested-docx?attachments=flatten
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "source": {
+      "data": "{{fileData}}",
+      "filename": "{{fileName}}"
+    }
+  }
+}
+
+assert {
+  res.status: eq 200
+}
+
+script:pre-request {
+  require('./lib/file').useFile('test_recursive_embedded.docx');
+}
+
+tests {
+  test("indexed", () => expect(res.body.status).to.equal("ok"));
+  test("one document", () => expect(res.body.documents.length).to.equal(1));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  `attachments=flatten` on the first call to a new index: one document per file,
+  attachment text appended to the file's content.
+}

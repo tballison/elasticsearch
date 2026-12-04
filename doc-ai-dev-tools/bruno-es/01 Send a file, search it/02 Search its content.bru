@@ -1,0 +1,49 @@
+meta {
+  name: Search its content
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/{{index}}/_search
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "size": 10,
+    "query": {
+      "match": {
+        "content.text": "footnote"
+      }
+    },
+    "_source": [
+      "title",
+      "author",
+      "page_count",
+      "content_type",
+      "file.name"
+    ]
+  }
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  const hit = res.body.hits.hits[0];
+  test("found the PDF", () => expect(hit._id).to.equal("various-pdf"));
+  test("page_count = 2", () => expect(Number(hit._source.page_count)).to.equal(2));
+  test("author", () => expect(hit._source.author).to.equal("Michael McCandless"));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  Plain lexical search on `content.text`, the text multi-field of the semantic `content` field. The hit carries title, author and page count taken from the file.
+}

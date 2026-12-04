@@ -1,0 +1,46 @@
+meta {
+  name: Put an email with your fields
+  type: http
+  seq: 1
+}
+
+put {
+  url: {{baseUrl}}/{{index}}/_file/acme-email
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "source": {
+      "data": "{{fileData}}",
+      "filename": "{{fileName}}"
+    },
+    "fields": {
+      "tenant": "acme",
+      "matter": "2026-001"
+    }
+  }
+}
+
+assert {
+  res.status: eq 200
+}
+
+script:pre-request {
+  require('./lib/file').useFile('testEmailWithPNGAtt.eml');
+}
+
+tests {
+  test("indexed", () => expect(res.body.status).to.equal("ok"));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  Caller fields ride along with the file and are copied onto every document derived from it
+  (the message and its attachment too).
+}

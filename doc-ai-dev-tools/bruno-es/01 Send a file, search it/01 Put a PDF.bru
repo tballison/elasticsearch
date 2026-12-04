@@ -1,0 +1,42 @@
+meta {
+  name: Put a PDF
+  type: http
+  seq: 1
+}
+
+put {
+  url: {{baseUrl}}/{{index}}/_file/various-pdf
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "source": {
+      "data": "{{fileData}}",
+      "filename": "{{fileName}}"
+    }
+  }
+}
+
+assert {
+  res.status: eq 200
+}
+
+script:pre-request {
+  require('./lib/file').useFile('testPDFVarious.pdf');
+}
+
+tests {
+  test("indexed", () => expect(res.body.status).to.equal("ok"));
+  test("one document", () => expect(res.body.documents.length).to.equal(1));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  One call: send a 2-page PDF. The index does not exist yet; it is created on the fly.
+}

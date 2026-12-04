@@ -1,0 +1,38 @@
+meta {
+  name: Count by file_id again
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/{{index}}/_count
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "query": {
+      "term": {
+        "file_id": "replace-me"
+      }
+    }
+  }
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  test("1", () => expect(res.body.count).to.equal(1));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  One document left; no stale attachments.
+}

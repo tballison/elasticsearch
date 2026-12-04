@@ -1,0 +1,28 @@
+meta {
+  name: Get the file
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/{{index}}/_file/by-ref
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  test("source uri", () => expect(res.body.file.source_uri).to.contain("testPDF_twoAuthors.pdf"));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  The file record keeps where it came from.
+}

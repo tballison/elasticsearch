@@ -1,0 +1,39 @@
+meta {
+  name: Put by URL
+  type: http
+  seq: 1
+}
+
+put {
+  url: {{baseUrl}}/{{index}}/_file/by-ref
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "source": {
+      "uri": "{{samplesUrl}}/testPDF_twoAuthors.pdf"
+    },
+    "fields": {
+      "tenant": "acme"
+    }
+  }
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  test("indexed", () => expect(res.body.status).to.equal("ok"));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  Send a URL instead of bytes; the file is fetched server-side. Needs ./serve-samples.sh running.
+}

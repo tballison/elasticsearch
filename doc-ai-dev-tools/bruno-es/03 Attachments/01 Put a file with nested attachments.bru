@@ -1,0 +1,44 @@
+meta {
+  name: Put a file with nested attachments
+  type: http
+  seq: 1
+}
+
+put {
+  url: {{baseUrl}}/{{index}}/_file/nested-docx
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "source": {
+      "data": "{{fileData}}",
+      "filename": "{{fileName}}"
+    }
+  }
+}
+
+assert {
+  res.status: eq 200
+}
+
+script:pre-request {
+  require('./lib/file').useFile('test_recursive_embedded.docx');
+}
+
+tests {
+  test("indexed", () => expect(res.body.status).to.equal("ok"));
+
+  test("container + 10 attachments", () => expect(res.body.documents.length).to.equal(11));
+}
+
+settings {
+  encodeUrl: false
+  timeout: 120000
+}
+
+docs {
+  A Word file containing a zip, containing zips, four levels deep.
+  Default `attachments=separate`: one document for the file and one per attachment.
+}
