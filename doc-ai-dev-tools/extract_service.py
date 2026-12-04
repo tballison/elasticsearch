@@ -6,7 +6,7 @@ POST /v1/document_extraction
    "options": {"chunk_chars": 1000, "embeddings": true, "max_depth": 5, "max_documents": 1000}}
 
 CHUNKER=tika (default): one Tika call, PUT /rmeta/preset/{EMBEDDER}/md on a Tika
-server configured with tika-chunking/tika-config.json. Tika's markdown-chunker
+server configured with tika/tika-config.json. Tika's markdown-chunker
 cuts each document's tk:content and its embedding engine fills the vectors;
 content, chunk boundaries and locators are Tika's, passed through verbatim.
 EMBEDDER=jina (Jina hosted API) or dummy (Tika calls this wrapper's
@@ -37,7 +37,7 @@ TIKA = os.environ.get("TIKA_URL", "http://127.0.0.1:9998")
 TIKA_CHUNK = os.environ.get("TIKA_CHUNK_URL", "http://127.0.0.1:9999")
 CHUNKER = os.environ.get("CHUNKER", "tika")
 EMBEDDER = os.environ.get("EMBEDDER", "dummy")
-# must match the jina engine's "model" in tika-chunking/tika-config.json
+# must match the jina engine's "model" in tika/tika-config.json
 JINA_MODEL = os.environ.get("JINA_MODEL", "jina-embeddings-v5-omni-small")
 MAX_BYTES = int(os.environ.get("MAX_BYTES", 75 * 1024 * 1024))
 DUMMY_MODEL, DUMMY_DIMS = "dummy-8", 8
@@ -744,6 +744,35 @@ EIS_AUTH_PATH = "/api/v2/authorizations"
 EIS_EXTRACT_PATH = "/api/v1/document-extraction"
 EIS_ENDPOINT_ID = ".doc-ai"
 EIS_MODEL = "doc-ai"
+# The text-embedding endpoint offered next to .doc-ai: the same model the documents' chunks are embedded with, so an
+# index can use one endpoint id for documents and for queries.
+EIS_EMBED_PATH = "/api/v1/embed/text/dense"
+EMBED_MODEL, EMBED_DIMS = (JINA_MODEL, int(os.environ.get("JINA_DIMS", 1024))) if EMBEDDER == "jina" else (DUMMY_MODEL, DUMMY_DIMS)
+EIS_EMBED_ID = "." + EMBED_MODEL
+JINA_URL = os.environ.get("JINA_URL", "https://api.jina.ai/v1/embeddings")
+JINA_KEY_FILE = os.environ.get("JINA_API_KEY_FILE")  # read per call, never logged
+
+
+def embed_texts(texts, usage_context):
+    """Vectors for texts from the model the documents use. Queries and passages use Jina's two retrieval tasks."""
+    if EMBEDDER != "jina":
+        return [dummy_vector(t) for t in texts]
+    if not JINA_KEY_FILE:
+        raise HttpError(500, "JINA_API_KEY_FILE is not set; the embedding endpoint needs it with EMBEDDER=jina")
+    with open(JINA_KEY_FILE) as f:
+        key = f.read().strip()
+    body = {"model": JINA_MODEL, "input": texts, "normalized": True,
+            "task": "retrieval.query" if usage_context == "search" else "retrieval.passage"}
+    req = urllib.request.Request(JINA_URL, data=json.dumps(body).encode("utf-8"),
+                                 headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            data = json.load(r)["data"]
+    except urllib.error.HTTPError as e:
+        raise HttpError(502, "embedding service answered %d" % e.code)
+    except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+        raise HttpError(502, "embedding service unavailable: %s" % type(e).__name__)
+    return [d["embedding"] for d in sorted(data, key=lambda d: d.get("index", 0))]
 
 
 def eis_source(req):
@@ -821,17 +850,23 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self):
-        """EIS stand-in: the one endpoint this service offers, which Elasticsearch then preconfigures."""
+        """EIS stand-in: the endpoints this service offers, which Elasticsearch then preconfigures."""
         if self.path.split("?")[0] != EIS_AUTH_PATH:
             return self._send(404, {"error": "not found"})
-        self._send(200, {"inference_endpoints": [{
-            "id": EIS_ENDPOINT_ID, "model_name": EIS_MODEL,
-            "task_types": {"eis": "document_extraction", "elasticsearch": "document_extraction"},
-            "status": "ga", "release_date": "2026-12-04"}]})
+        self._send(200, {"inference_endpoints": [
+            {"id": EIS_ENDPOINT_ID, "model_name": EIS_MODEL,
+             "task_types": {"eis": "document_extraction", "elasticsearch": "document_extraction"},
+             "status": "ga", "release_date": "2026-12-04"},
+            {"id": EIS_EMBED_ID, "model_name": EMBED_MODEL,
+             "task_types": {"eis": "embed/text/dense", "elasticsearch": "text_embedding"},
+             "status": "ga", "release_date": "2026-12-04",
+             "configuration": {"similarity": "cosine", "dimensions": EMBED_DIMS, "element_type": "float"}}]})
 
     def do_POST(self):
         if self.path == "/v1/embeddings":
             return self._embeddings()
+        if self.path == EIS_EMBED_PATH:
+            return self._eis_embed()
         eis = self.path == EIS_EXTRACT_PATH
         if not eis and self.path != "/v1/document_extraction":
             return self._send(404, {"error": "not found"})
@@ -876,6 +911,20 @@ class Handler(BaseHTTPRequestHandler):
             self._send(e.code, body)
         except Exception as e:  # our bug
             self._send(500, {"status": "failed", "error": "internal error: %r" % e})
+
+    def _eis_embed(self):
+        """EIS text embedding: {"input": [text, ...], "model", "usage_context"} -> {"data": [[...], ...]}."""
+        try:
+            try:
+                req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                texts = req["input"]
+                if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
+                    raise ValueError("input must be a list of strings")
+            except (ValueError, KeyError, TypeError) as e:
+                raise HttpError(400, "bad embedding request: %s" % e)
+            self._send(200, {"data": embed_texts(texts, req.get("usage_context"))})
+        except HttpError as e:
+            self._send(e.code, {"error": str(e)})
 
     def _embeddings(self):
         """OpenAI-shaped stand-in for Tika's "dummy" engine: deterministic 8-dim vectors."""

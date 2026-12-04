@@ -20,7 +20,8 @@ Elastic Inference Service shape *(added 2026-12-04, what Elasticsearch calls now
 A document here is one of the `documents` below: `content` and `chunks` as they are, every other key in `metadata` (`id_path` becomes `path`,
 the document's own `metadata` map becomes `parser`). The container is the result; the other documents are its flat `attachments`.
 A failed extraction is a 200 with `status: "failed"` and `error`; only request-level errors (400, 413, 502, 500) are HTTP errors.
-`GET /api/v2/authorizations` lists the one endpoint, `.doc-ai` (`document_extraction`).
+`GET /api/v2/authorizations` lists two endpoints: `.doc-ai` (`document_extraction`) and `.<embedding model>` (`text_embedding`, with similarity, dimensions and element type).
+`POST /api/v1/embed/text/dense` with `{"input": ["text", ...], "model": "...", "usage_context": "search" | "ingest"}` returns `{"data": [[...], ...]}`: the same model the chunks are embedded with (Jina task `retrieval.query` for `search`, else `retrieval.passage`); deterministic test vectors with `EMBEDDER=dummy`.
 Fields marked *(added)* were added after the initial shape; nothing was renamed or removed.
 
 **Offsets are UTF-16 code units** (Java/JS string positions) into the document's `content`, in both chunker
